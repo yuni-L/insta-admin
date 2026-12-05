@@ -34,7 +34,8 @@ const notice = (text,kind='') => {
   target.textContent = text;
 };
 function thumb(scene) {
-  const image=scene.versions.find(version=>version.kind==='image');
+  const pick=chosen(scene);
+  const image=pick?.kind==='image' ? pick : scene.versions.find(version=>version.kind==='image');
   return image ? '<img src="'+media(image.file)+'" alt="">' :
     '<span class="empty-still">'+(scene.versions.length?'영상 후보':'이미지를 넣어 주세요')+'</span>';
 }

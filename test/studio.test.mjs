@@ -20,7 +20,12 @@ test('starts without personal data and saves a project safely', {timeout:12000},
 
   const server = spawn(process.execPath,['studio.mjs'],{
     cwd:new URL('../',import.meta.url),
-    env:{...process.env,STUDIO_PORT:String(port),STUDIO_PROJECTS:directory},
+    env:{
+      ...process.env,
+      STUDIO_PORT:String(port),
+      STUDIO_PROJECTS:directory,
+      STUDIO_SSH_CONFIG:path.join(directory,'ssh-local.json')
+    },
     stdio:['ignore','pipe','pipe']
   });
   const exited = once(server,'exit');
@@ -46,6 +51,7 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   const state = await created.json();
   const endpoint = '/api/projects/'+state.project.id;
   assert.equal(state.project.scenes.length,1);
+  assert.equal(state.gpu.configured,false);
 
   const saved = await post(endpoint,{rev:state.project.rev,brief:'기획 메모'});
   assert.equal(saved.status,200);
@@ -59,8 +65,8 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   });
   assert.equal(JSON.parse(cli.stdout).project.brief,'기획 메모');
 
-  if (!state.gpu.configured) {
-    const job = await post(endpoint+'/jobs',{scene:state.project.scenes[0].id,kind:'image',prompt:'테스트'});
-    assert.equal(job.status,409);
-  }
+  assert.equal((await post('/api/reconnect',{})).status,409);
+  const job = await post(endpoint+'/jobs',{scene:state.project.scenes[0].id,kind:'image',prompt:'테스트'});
+  assert.equal(job.status,409);
+  assert.deepEqual((await (await get(endpoint)).json()).jobs,[]);
 });

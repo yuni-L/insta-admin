@@ -30,6 +30,8 @@ node cli.mjs storyboard <project-id> /path/to/storyboard.json
 
 원격 생성에는 접근이 허가된 ComfyUI 호스트, 기존 SSH ControlMaster 연결, 그리고 워크플로에 적힌 모델과 노드가 필요합니다. 저장소 루트에 로컬 전용 `ssh-local.json`을 준비하세요.
 
+`STUDIO_SSH_CONFIG`로 SSH 설정 파일 경로를 지정할 수 있습니다. 기본값은 저장소 루트의 `ssh-local.json`입니다.
+
 ```json
 {
   "config": "/path/to/ssh/config",

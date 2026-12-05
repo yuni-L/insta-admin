@@ -14,7 +14,7 @@ const host = '127.0.0.1';
 const origin = 'http://' + host + ':' + port;
 const python = process.env.STUDIO_PYTHON || 'python3';
 const verify = path.join(root,'verify.py');
-const sshConfig = path.join(root,'ssh-local.json');
+const sshConfig = path.resolve(process.env.STUDIO_SSH_CONFIG || path.join(root,'ssh-local.json'));
 const link = connection(sshConfig);
 const renderLocks = new Set();
 const requestsInFlight = new Set();
@@ -29,7 +29,7 @@ const types = {
   image:['.jpg','.jpeg','.png','.webp'], video:['.mp4','.mov','.webm'],
   audio:['.wav','.mp3','.m4a','.aac','.flac']
 };
-let gpu = {configured:false,connected:false,free:null};
+let gpu = {configured:existsSync(sshConfig),connected:false,free:null};
 async function remoteStatus() {
   return existsSync(sshConfig) ? {configured:true,...await status()} : {configured:false,connected:false,free:null};
 }
