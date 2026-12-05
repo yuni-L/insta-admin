@@ -1,0 +1,16 @@
+projects/
+ssh-local*.json
+.env
+.env.*
+/.venv/
+/.envrc
+/__pycache__/
+*.py[cod]
+*.log
+/qa-*
+/claude-*.txt
+.DS_Store
+/*.png
+*.mp4
+*.mov
+*.webloc
