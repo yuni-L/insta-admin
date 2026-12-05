@@ -1,8 +1,9 @@
 import { readFileSync, existsSync, renameSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { createWriteStream } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 const target = 'http://127.0.0.1:18188';
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -67,24 +68,66 @@ for item in items:
     finally: os.close(folder)
 print('ok')
 `;
-export function connection(configPath) {
+const execute = promisify(execFile);
+
+async function listProcesses() {
+  const {stdout} = await execute('/bin/ps',['-xww','-o','command='],{
+    timeout:2000,maxBuffer:2*1024*1024
+  });
+  return stdout;
+}
+
+function herdrConnections(processes, host) {
+  const connections = [];
+  for (const line of processes.split('\n').reverse()) {
+    const args = line.trim().split(/\s+/);
+    if (path.basename(args[0]) !== 'ssh') continue;
+    const destination = args.findIndex((arg,index)=>index>0 && (arg===host || arg==='ssh://'+host));
+    if (destination < 0 || !args.slice(destination+1).includes('remote-client-bridge')) continue;
+    const options = args.slice(1,destination);
+    const optionPath = flag => {
+      const index = options.lastIndexOf(flag);
+      return index < 0 ? '' : options[index+1] || '';
+    };
+    const config = optionPath('-F');
+    const socket = optionPath('-S');
+    if (path.isAbsolute(config) && path.isAbsolute(socket)) connections.push({config,socket});
+  }
+  return connections;
+}
+
+export function connection(configPath, { processes=listProcesses, run=command } = {}) {
   const config = () => JSON.parse(readFileSync(configPath,'utf8'));
-  function sshArgs() {
-    const current = config();
-    return ['-F',current.config,'-S',current.socket,'-o','BatchMode=yes','-o','ProxyCommand=/usr/bin/false','-o','ConnectTimeout=4'];
+  const sshArgs = ({config,socket}) => [
+    '-F',config,'-S',socket,'-o','BatchMode=yes','-o','ProxyCommand=/usr/bin/false','-o','ConnectTimeout=4'
+  ];
+  async function activeSshArgs(current) {
+    const listing = await processes().catch(()=> '');
+    for (const discovered of herdrConnections(listing,current.host)) {
+      const args = sshArgs(discovered);
+      try {
+        await run('/usr/bin/ssh',[...args,'-O','check',current.host],{timeout:2000});
+        return args;
+      } catch {
+        // A bridge process can remain visible briefly after its master has closed.
+      }
+    }
+    return sshArgs(current);
   }
   return {
     async reconnect() {
       if ((await status()).connected) return;
       const current = config();
-      await command('/usr/bin/ssh',[...sshArgs(),'-O','forward','-L','18188:127.0.0.1:8188',current.host]);
+      const args = await activeSshArgs(current);
+      await run('/usr/bin/ssh',[...args,'-O','forward','-L','18188:127.0.0.1:8188',current.host]);
     },
     async clean(items) {
       if (!items.length) return;
       if (items.some(([,name])=>!remoteName.test(name))) throw new Error('정리 파일 이름 확인 필요');
       const current = config();
+      const args = await activeSshArgs(current);
       const encoded = Buffer.from(removeCode).toString('base64');
-      const output = await command('/usr/bin/ssh',[...sshArgs(),'-T',current.host,
+      const output = await run('/usr/bin/ssh',[...args,'-T',current.host,
         "python3 -c 'import base64;exec(base64.b64decode(\"" + encoded + "\"))'"],
         { input:JSON.stringify(items) });
       if (output.trim() !== 'ok') throw new Error('원격 정리 확인이 필요합니다.');
