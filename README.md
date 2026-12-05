@@ -22,7 +22,7 @@ node cli.mjs storyboard <project-id> /path/to/storyboard.json
 
 콘티 JSON은 `scenes` 배열을 받습니다. 각 장면에는 `title`, `text`, `seconds`를 지정할 수 있습니다. 기존 장면을 수정할 때는 `id`를 전달합니다. `show`로 조회한 `rev`를 함께 보내면 다른 변경을 덮어쓰지 않습니다.
 
-데이터는 기본적으로 저장소의 `projects/`에 기록됩니다. `STUDIO_PROJECTS`로 다른 위치를 지정할 수 있습니다. 해당 폴더는 Git에서 제외됩니다. 작업실은 로컬 주소에서만 실행됩니다. 자막 글꼴을 바꾸려면 `STUDIO_FONT`에 폰트 파일 경로를 지정하세요.
+데이터는 기본적으로 저장소의 `projects/`에 기록됩니다. `projects/`는 Git에서 제외됩니다. `STUDIO_PROJECTS`로 별도 위치를 지정할 경우 개인 데이터는 저장소 밖에 두세요. 작업실은 로컬 주소에서만 실행됩니다. 자막 글꼴을 바꾸려면 `STUDIO_FONT`에 폰트 파일 경로를 지정하세요.
 
 ## 원격 ComfyUI
 
