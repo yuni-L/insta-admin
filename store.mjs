@@ -1,0 +1,69 @@
+import { mkdirSync,readFileSync,writeFileSync,renameSync,readdirSync,existsSync,openSync,closeSync,fsyncSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+export const uid = randomUUID;
+export const now = () => new Date().toISOString();
+export const idPattern = /^[a-z0-9-]{1,64}$/;
+export const mediaPattern = /^[\p{L}\p{N}_.-]{1,180}$/u;
+export const projectRoot = path.resolve(process.env.STUDIO_PROJECTS || fileURLToPath(new URL('./projects',import.meta.url)));
+export const fail = (message,status=400) => Object.assign(new Error(message),{status});
+mkdirSync(projectRoot,{recursive:true,mode:0o700});
+export function folder(id) {
+  if (!idPattern.test(id)) throw fail('프로젝트 ID에 문제가 있습니다.');
+  return path.join(projectRoot,id);
+}
+export function read(file) { return JSON.parse(readFileSync(file,'utf8')); }
+export function atomic(file,value) {
+  const temp = file + '.' + uid() + '.tmp';
+  const fd = openSync(temp,'wx',0o600);
+  try {
+    writeFileSync(fd,JSON.stringify(value,null,2) + '\n','utf8');
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+  renameSync(temp,file);
+  const dir = openSync(path.dirname(file),'r');
+  try { fsyncSync(dir); } finally { closeSync(dir); }
+}
+export function list() {
+  return readdirSync(projectRoot,{withFileTypes:true})
+    .filter(entry=>entry.isDirectory() && idPattern.test(entry.name))
+    .filter(entry=>existsSync(path.join(folder(entry.name),'project.json')))
+    .map(entry=>read(path.join(folder(entry.name),'project.json')))
+    .sort((a,b)=>a.created.localeCompare(b.created));
+}
+export function project(id) {
+  const file = path.join(folder(id),'project.json');
+  if (!existsSync(file)) throw fail('프로젝트를 찾을 수 없습니다.',404);
+  return read(file);
+}
+export function saveProject(value) {
+  value.rev = (value.rev || 0) + 1;
+  atomic(path.join(folder(value.id),'project.json'),value);
+  return value;
+}
+export function jobList(id) {
+  const directory = path.join(folder(id),'jobs');
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory).filter(name=>/^[a-f0-9-]{36}\.json$/.test(name))
+    .map(name=>read(path.join(directory,name))).sort((a,b)=>a.created.localeCompare(b.created));
+}
+export function addProject(id,title,scenes=[]) {
+  const directory = folder(id);
+  if (existsSync(path.join(directory,'project.json'))) throw fail('이미 존재하는 프로젝트입니다.',409);
+  for (const name of ['media','jobs','exports']) mkdirSync(path.join(directory,name),{recursive:true,mode:0o700});
+  return saveProject({ id,title,brief:'',created:now(),scenes,voice:null,review:null });
+}
+export function newScene() {
+  return { id:uid(),title:'새 장면',text:'',seconds:3,prompt:'',note:'',status:'pending',versions:[],selected:null };
+}
+export function sceneOf(record,id) {
+  const scene = record.scenes.find(scene=>scene.id===id);
+  if (!scene) throw fail('장면을 찾을 수 없습니다.',404);
+  return scene;
+}
+export function asset(id,name) {
+  if (!mediaPattern.test(name) || name.startsWith('.')) throw fail('파일 이름을 확인해 주세요.');
+  return path.join(folder(id),'media',name);
+}

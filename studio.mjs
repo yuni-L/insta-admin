@@ -1,0 +1,358 @@
+import http from 'node:http';
+import { randomInt } from 'node:crypto';
+import { createReadStream,createWriteStream,existsSync,readFileSync,statSync,renameSync,rmSync,mkdirSync,writeFileSync,copyFileSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { addProject, asset, atomic, fail, folder, idPattern, jobList, list, mediaPattern, newScene, now, project, saveProject, sceneOf, uid } from './store.mjs';
+import { advance,busyJob,command,connection,status } from './remote.mjs';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const port = Number(process.env.STUDIO_PORT || 8765);
+const host = '127.0.0.1';
+const origin = 'http://' + host + ':' + port;
+const python = process.env.STUDIO_PYTHON || 'python3';
+const verify = path.join(root,'verify.py');
+const sshConfig = path.join(root,'ssh-local.json');
+const link = connection(sshConfig);
+const renderLocks = new Set();
+const requestsInFlight = new Set();
+const formats = {
+  '.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8',
+  '.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp',
+  '.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm',
+  '.wav':'audio/wav','.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac',
+  '.srt':'application/x-subrip; charset=utf-8','.zip':'application/zip'
+};
+const types = {
+  image:['.jpg','.jpeg','.png','.webp'], video:['.mp4','.mov','.webm'],
+  audio:['.wav','.mp3','.m4a','.aac','.flac']
+};
+let gpu = {configured:false,connected:false,free:null};
+async function remoteStatus() {
+  return existsSync(sshConfig) ? {configured:true,...await status()} : {configured:false,connected:false,free:null};
+}
+let workerRunning = false;
+let lastConnectionTry = 0;
+const short = (value,max) => {
+  if (typeof value !== 'string' || value.length > max) throw fail('입력 길이 또는 형식을 확인해 주세요.');
+  return value;
+};
+const duration = value => {
+  if (!Number.isFinite(value) || value < 0.5 || value > 30) throw fail('장면 길이는 0.5~30초로 입력해 주세요.');
+  return Math.round(value*10)/10;
+};
+function send(res,data,code=200) {
+  res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+  res.end(JSON.stringify(data));
+}
+async function readJSON(req) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 512000) throw fail('입력이 너무 큽니다.',413);
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks)); }
+  catch { throw fail('JSON 입력을 읽을 수 없습니다.'); }
+}
+function sendFile(req,res,file,download=false) {
+  if (!existsSync(file) || !statSync(file).isFile()) throw fail('파일을 찾을 수 없습니다.',404);
+  const size = statSync(file).size;
+  const headers = {'Content-Type':formats[path.extname(file).toLowerCase()] || 'application/octet-stream','Accept-Ranges':'bytes','Cache-Control':'no-cache'};
+  if (download) headers['Content-Disposition'] = "attachment; filename*=UTF-8''" + encodeURIComponent(path.basename(file));
+  if (req.headers.range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+    const start = match?.[1] ? Number(match[1]) : Math.max(0,size - Number(match?.[2]));
+    const end = match?.[1] && match[2] ? Math.min(size-1,Number(match[2])) : size-1;
+    if (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= size || end < start) {
+      res.writeHead(416,{'Content-Range':'bytes */' + size});
+      res.end();
+      return;
+    }
+    res.writeHead(206,{ ...headers,'Content-Length':end-start+1,'Content-Range':'bytes ' + start + '-' + end + '/' + size });
+    createReadStream(file,{start,end}).pipe(res);
+  } else {
+    res.writeHead(200,{ ...headers,'Content-Length':size });
+    createReadStream(file).pipe(res);
+  }
+}
+function jobStatus(record) {
+  const jobs = jobList(record.id);
+  const scenes = record.scenes.map(scene=>{
+    const generated = jobs.filter(job=>job.scene===scene.id && ['cleanup','complete'].includes(job.status))
+      .flatMap(job=>(job.outputs || []).map(output=>({file:output.local,kind:job.kind,label:job.kind==='image'?'ComfyUI 생성 이미지':'ComfyUI 생성 영상'})));
+    return {...scene,versions:[...scene.versions,...generated]};
+  });
+  return {project:{...record,scenes}, jobs:jobs.map(({prompt,seed,...job})=>job),gpu,
+    exports: record.exports || []};
+}
+function checkRev(record,body) {
+  if (body.rev !== undefined && record.rev !== body.rev) throw fail('다른 창이나 터미널에서 먼저 저장했습니다. 새로고침 후 다시 적용해 주세요.',409);
+}
+function patchScene(id,sceneId,body) {
+  const record = project(id);
+  checkRev(record,body);
+  const scene = sceneOf(record,sceneId);
+  if ('title' in body) scene.title = short(body.title,100);
+  if ('text' in body) scene.text = short(body.text,900);
+  if ('prompt' in body) scene.prompt = short(body.prompt,4000);
+  if ('note' in body) scene.note = short(body.note,2000);
+  if ('seconds' in body) scene.seconds = duration(body.seconds);
+  if ('selected' in body) {
+    const known = sceneOf(jobStatus(record).project,sceneId).versions;
+    if (!known.some(version=>version.file===body.selected)) throw fail('이 장면에 속하는 후보를 선택해 주세요.');
+    if (scene.selected !== body.selected && !body.status) scene.status = 'pending';
+    scene.selected = body.selected;
+  }
+  if ('status' in body) {
+    if (!['approved','pending','revise'].includes(body.status)) throw fail('검수 상태를 확인해 주세요.');
+    if (body.status === 'approved' && !sceneOf(jobStatus(record).project,sceneId).versions.length) throw fail('승인할 후보가 없습니다.');
+    scene.status = body.status;
+  }
+  return jobStatus(saveProject(record));
+}
+async function upload(req,id,url) {
+  const record = project(id);
+  const kind = url.searchParams.get('kind');
+  const extension = path.extname(url.searchParams.get('name') || '').toLowerCase();
+  if (!Object.hasOwn(types,kind) || !types[kind].includes(extension)) throw fail('지원하는 파일 형식을 골라 주세요.');
+  const role = url.searchParams.get('role');
+  if (role === 'voice' && kind !== 'audio' || role === 'review' && kind !== 'video') throw fail('음성 또는 영상 형식이 맞지 않습니다.');
+  const sceneId = url.searchParams.get('scene');
+  if (role !== 'voice' && role !== 'review') sceneOf(record,sceneId);
+  const name = uid()+extension;
+  const destination = asset(id,name);
+  const temp = destination + '.upload';
+  const max = (kind==='image'?40:kind==='audio'?150:900)*1024**2;
+  let total = 0;
+  try {
+    await pipeline(req,new Transform({
+      transform(chunk,encoding,callback) {
+        total += chunk.length;
+        if (total > max) return callback(fail('파일 용량이 너무 큽니다.',413));
+        callback(null,chunk);
+      }
+    }),createWriteStream(temp,{flags:'wx',mode:0o600}));
+    await command(python,[verify,temp,kind,String(total)],{timeout:120000});
+    renameSync(temp,destination);
+    const latest = project(id);
+    if (role === 'voice') latest.voice = name;
+    else if (role === 'review') latest.review = name;
+    else {
+      const scene = sceneOf(latest,sceneId);
+      scene.versions.push({file:name,kind,label:'가져온 ' + (kind==='video'?'영상':'이미지')});
+      scene.selected ||= name;
+      scene.status = 'pending';
+    }
+    return jobStatus(saveProject(latest));
+  } catch (error) {
+    rmSync(temp,{force:true});
+    throw error;
+  }
+}
+function srtTime(seconds) {
+  const ms = Math.round(seconds * 1000);
+  return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':') + ',' + String(ms%1000).padStart(3,'0');
+}
+async function createExport(id,burn) {
+  if (renderLocks.has(id)) throw fail('이미 이 프로젝트를 렌더링하고 있습니다.',409);
+  const record = jobStatus(project(id)).project;
+  const scenes = record.scenes.map(scene=>{
+    const media = scene.versions.find(version=>version.file===scene.selected) || scene.versions[0];
+    if (!media || !existsSync(asset(id,media.file))) throw fail(scene.title + ' 장면에 이미지나 영상을 먼저 넣어 주세요.');
+    return { file:media.file,text:scene.text,seconds:scene.seconds,kind:media.kind };
+  });
+  if (!scenes.length) throw fail('콘티에 장면을 추가해 주세요.');
+  renderLocks.add(id);
+  const code = uid().slice(0,8);
+  const directory = path.join(folder(id),'exports',code);
+  const clips = path.join(directory,'clips');
+  const manifest = path.join(directory,'manifest.json');
+  mkdirSync(clips,{recursive:true,mode:0o700});
+  try {
+    atomic(manifest,{scenes,burn,voice:record.voice});
+    let elapsed = 0;
+    const srt = scenes.map((scene,index)=>{
+      const start = elapsed;
+      elapsed += scene.seconds;
+      return (index+1)+'\n'+srtTime(start)+' --> '+srtTime(elapsed)+'\n'+scene.text.replace(/\n{2,}/g,'\n')+'\n';
+    }).join('\n');
+    writeFileSync(path.join(directory,'captions.srt'),srt,'utf8');
+    for (const [index,scene] of scenes.entries()) {
+      copyFileSync(asset(id,scene.file),path.join(clips,String(index+1).padStart(2,'0')+path.extname(scene.file)));
+    }
+    if (record.voice) copyFileSync(asset(id,record.voice),path.join(directory,'voice'+path.extname(record.voice)));
+    await command(python,[path.join(root,'render.py'),folder(id),manifest,path.join(directory,'timeline.mp4')],{timeout:900000});
+    writeFileSync(path.join(directory,'README.txt'),'CapCut에 timeline.mp4를 넣고 Captions 메뉴에서 captions.srt를 가져오세요.\nclips에는 장면 순서대로 원본 후보를 넣었습니다.\n자막 포함 렌더에서는 영상에 이미 자막이 합성되어 있습니다.\n','utf8');
+    await command('/usr/bin/zip',['-q','-r',path.join(directory,'capcut.zip'),'.','-x','capcut.zip','manifest.json'],{timeout:120000,cwd:directory});
+    const latest = project(id);
+    latest.exports = [...(latest.exports || []),{code,at:now(),burn,seconds:elapsed}];
+    return jobStatus(saveProject(latest));
+  } finally {
+    renderLocks.delete(id);
+  }
+}
+async function dispatch(req,res) {
+  if (req.headers.host !== host+':'+port && req.headers.host !== 'localhost:'+port) throw fail('이 맥에서만 접근할 수 있습니다.',403);
+  if (req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin && ![origin,'http://localhost:'+port].includes(req.headers.origin))) throw fail('이 작업실 탭에서 다시 시도해 주세요.',403);
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+  const url = new URL(req.url,origin);
+  const parts = url.pathname.split('/').slice(1).map(decodeURIComponent);
+  const [route,id,view,item,filename] = parts;
+  if (req.method === 'GET' && ['','index.html','studio.css','studio.js'].includes(route) && parts.length === 1) return sendFile(req,res,path.join(root,'web',route || 'index.html'));
+  if (req.method === 'GET' && route==='media' && parts.length===3) return sendFile(req,res,asset(id,view),url.searchParams.has('download'));
+  if (req.method === 'GET' && route==='exports' && parts.length===4 && /^[a-f0-9]{8}$/.test(view) && ['timeline.mp4','capcut.zip','captions.srt'].includes(item)) return sendFile(req,res,path.join(folder(id),'exports',view,item),url.searchParams.has('download'));
+  if (route!=='api') throw fail('페이지를 찾을 수 없습니다.',404);
+  if (req.method==='POST' && req.headers['x-studio-request']!=='1') throw fail('작업실 요청 헤더가 필요합니다.',403);
+  if (id==='health' && req.method==='GET') return send(res,{ok:true,gpu});
+  if (id==='reconnect' && req.method==='POST') {
+    if (!existsSync(sshConfig)) throw fail('원격 연결 설정 파일이 필요합니다.',409);
+    await link.reconnect();
+    gpu=await remoteStatus();
+    return send(res,{gpu});
+  }
+  if (id!=='projects') throw fail('요청을 찾을 수 없습니다.',404);
+  if (!view && req.method==='GET') return send(res,list().map(({id,title,rev})=>({id,title,rev})));
+  if (!view && req.method==='POST') {
+    const {title} = await readJSON(req);
+    return send(res,jobStatus(addProject(uid(),short(title,100).trim() || '새 프로젝트',[newScene()])),201);
+  }
+  if (!idPattern.test(view)) throw fail('프로젝트 ID를 확인해 주세요.');
+  if (!item && req.method==='GET') return send(res,jobStatus(project(view)));
+  if (!item && req.method==='POST') {
+    const body = await readJSON(req);
+    const record = project(view);
+    checkRev(record,body);
+    if ('title' in body) record.title = short(body.title,100).trim() || record.title;
+    if ('brief' in body) record.brief = short(body.brief,12000);
+    return send(res,jobStatus(saveProject(record)));
+  }
+  if (req.method!=='POST') throw fail('요청을 찾을 수 없습니다.',404);
+  if (item==='upload') return send(res,await upload(req,view,url));
+  const body = await readJSON(req);
+  const record = project(view);
+  if (item==='storyboard') {
+    checkRev(record,body);
+    if (!Array.isArray(body.scenes) || !body.scenes.length || body.scenes.length > 60) throw fail('콘티에는 1~60개 장면이 필요합니다.');
+    const ids = new Set();
+    for (const change of body.scenes) {
+      if (change.id) {
+        if (ids.has(change.id)) throw fail('같은 장면 ID가 여러 번 들어 있습니다.');
+        ids.add(change.id);
+      }
+    }
+    const edits = body.scenes.map(change=>{
+      const scene = change.id ? sceneOf(record,change.id) : newScene();
+      const updated = {...scene};
+      if ('title' in change) updated.title = short(change.title,100);
+      if ('text' in change) updated.text = short(change.text,900);
+      if ('prompt' in change) updated.prompt = short(change.prompt,4000);
+      if ('seconds' in change) updated.seconds = duration(change.seconds);
+      return updated;
+    });
+    if (edits.length + record.scenes.filter(scene=>!ids.has(scene.id)).length > 60) throw fail('장면은 최대 60개입니다.');
+    // Preserve existing scenes and their media, except an untouched starter scene.
+    const queuedScenes = new Set(jobList(view).map(job=>job.scene));
+    record.scenes = [...edits,...record.scenes.filter(scene=>!ids.has(scene.id) && (scene.versions.length || scene.text || scene.prompt || scene.title!=='새 장면' || queuedScenes.has(scene.id)))];
+    if ('brief' in body) record.brief = short(body.brief,12000);
+    return send(res,jobStatus(saveProject(record)));
+  }
+  if (item==='scene' && filename) return send(res,patchScene(view,filename,body));
+  if (item==='scene') {
+    checkRev(record,body);
+    if (record.scenes.length >= 60) throw fail('프로젝트나 에피소드를 나눠 주세요.');
+    const scene = newScene();
+    if ('title' in body) scene.title = short(body.title,100);
+    if ('text' in body) scene.text = short(body.text,900);
+    if ('seconds' in body) scene.seconds = duration(body.seconds);
+    record.scenes.push(scene);
+    return send(res,jobStatus(saveProject(record)),201);
+  }
+  if (item==='reorder') {
+    checkRev(record,body);
+    const index = record.scenes.findIndex(scene=>scene.id===body.scene);
+    const next = index + (body.delta===-1?-1:1);
+    if (index < 0 || next < 0 || next >= record.scenes.length) throw fail('이 방향으로 옮길 장면이 없습니다.');
+    const [scene] = record.scenes.splice(index,1);
+    record.scenes.splice(next,0,scene);
+    return send(res,jobStatus(saveProject(record)));
+  }
+  if (item==='export') return send(res,await createExport(view,body.burn===true),201);
+  if (item==='cleanup-retry') {
+    const job=jobList(view).find(entry=>entry.id===body.job);
+    if (!job) throw fail('작업을 찾을 수 없습니다.',404);
+    if (job.status!=='cleanup') throw fail('정리 대기 중인 작업만 재시도할 수 있습니다.',409);
+    if (requestsInFlight.has(job.id)) throw fail('이미 정리를 시도하고 있습니다.',409);
+    await runJob(job,true);
+    return send(res,jobStatus(project(view)));
+  }
+  if (item==='jobs') {
+    if (!existsSync(sshConfig)) throw fail('원격 생성 전에 SSH 연결을 설정해 주세요.',409);
+    const scene = sceneOf(jobStatus(record).project,body.scene);
+    if (!['image','video'].includes(body.kind)) throw fail('생성 형식을 확인해 주세요.');
+    const prompt = short(body.prompt,4000).trim();
+    if (!prompt) throw fail('생성 프롬프트를 적어 주세요.');
+    if (jobList(view).some(job=>job.scene===scene.id && busyJob(job))) throw fail('이 장면에서 처리 중인 작업이 있습니다.',409);
+    const input = body.kind==='video' ? scene.versions.find(version=>version.file===body.input && version.kind==='image')?.file : null;
+    if (body.kind==='video' && !input) throw fail('영상의 기준 이미지를 선택해 주세요.');
+    const jobId=uid(), prefix='ystudio_'+jobId;
+    const job={id:jobId,project:view,scene:scene.id,kind:body.kind,prompt,input,prefix,seconds:scene.seconds,seed:randomInt(2**31),status:'preparing',created:now(),message:''};
+    atomic(path.join(folder(view),'jobs',jobId+'.json'),job);
+    void worker();
+    return send(res,jobStatus(project(view)),202);
+  }
+  throw fail('요청을 찾을 수 없습니다.',404);
+}
+async function runJob(job, reconnect=false) {
+  if (requestsInFlight.has(job.id)) return;
+  requestsInFlight.add(job.id);
+  try {
+    if (reconnect) {
+      try { await link.reconnect(); } catch {}
+    }
+    await advance(job,{
+      save:next=>atomic(path.join(folder(job.project),'jobs',job.id+'.json'),next),
+      workspace:folder(job.project),workflows:path.join(root,'workflows'),link,python,verify
+    });
+  } finally {
+    requestsInFlight.delete(job.id);
+  }
+}
+async function worker() {
+  if (workerRunning) return;
+  workerRunning=true;
+  try {
+    gpu=await remoteStatus();
+    if (!gpu.configured) return;
+    const jobs=list().flatMap(record=>jobList(record.id)).filter(busyJob);
+    if (!gpu.connected && jobs.length && Date.now()-lastConnectionTry>30000) {
+      lastConnectionTry=Date.now();
+      try { await link.reconnect(); } catch {}
+      gpu=await remoteStatus();
+    }
+    let submitting = jobs.some(job=>requestsInFlight.has(job.id) && ['preparing','uploading','submitting'].includes(job.status));
+    for (const job of jobs) {
+      if (requestsInFlight.has(job.id)) continue;
+      if (job.status==='cleanup' && Date.parse(job.cleanupNextAt)>Date.now()) continue;
+      if (['preparing','uploading'].includes(job.status)) {
+        if (submitting) continue;
+        submitting=true;
+      }
+      void runJob(job).catch(error=>console.error(error.message));
+    }
+  } finally {
+    workerRunning=false;
+  }
+}
+const server=http.createServer((req,res)=>dispatch(req,res).catch(error=>{
+  if (res.headersSent) {res.destroy();return;}
+  if (!error.status) console.error(error.message);
+  send(res,{error:error.status?error.message:'실행 오류: '+error.message.slice(0,400)},error.status || 500);
+}));
+server.requestTimeout = 950000;
+server.listen(port,host,()=>{console.log(origin);void worker().catch(error=>console.error(error.message));});
+setInterval(()=>void worker().catch(error=>console.error(error.message)),4500);

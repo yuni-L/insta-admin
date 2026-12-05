@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>영상 작업실</title>
+<link rel="stylesheet" href="studio.css">
+<script src="studio.js" defer></script>
+</head>
+<body>
+<header class="mast">
+  <div class="brand"><span class="logo" aria-hidden="true">▶</span> 영상 작업실 <span class="brand-divider"></span><span class="demo-label">내 Mac</span></div>
+  <div class="mast-status"><span id="save-status" role="status">프로젝트 불러오는 중</span><button class="connection" id="connection" type="button"></button></div>
+</header>
+<div class="layout">
+  <aside class="rail">
+    <div class="rail-label">프로젝트</div>
+    <div id="project-switch"></div>
+    <nav class="steps" aria-label="제작 단계">
+      <button data-tab="brief">기획</button>
+      <button data-tab="board" aria-current="page">콘티·장면</button>
+      <button data-tab="edit">영상·음성</button>
+      <button data-tab="export">검수·내보내기</button>
+    </nav>
+  </aside>
+  <main>
+    <header class="section-head">
+      <div><div class="eyebrow" id="section-label">콘티·장면</div>
+      <h1>영상 작업실</h1></div>
+      <div class="meta"></div>
+    </header>
+    <div id="status-message" role="status" aria-live="polite"></div>
+    <section id="stage" aria-label="작업 화면"></section>
+  </main>
+  <aside class="inspector" id="inspector" aria-label="검토 및 원격 작업"></aside>
+</div>
+<dialog id="compare" aria-labelledby="compare-title"><div id="compare-body"></div></dialog>
+</body>
+</html>
