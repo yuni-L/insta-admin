@@ -8,7 +8,6 @@ const target = 'http://127.0.0.1:18188';
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const remoteName = new RegExp('^ystudio_' + uuid + '(?:_[0-9]{5}_?)?\\.(?:png|jpg|jpeg|webp|mp4|webm)$');
 const active = new Set(['preparing','uploading','submitting','queued','running','receiving','cleanup']);
-const minVRAM = { image: 2.5, video: 8 };
 export const busyJob = job => active.has(job.status);
 
 export function command(binary, args, { input, timeout = 20000, cwd } = {}) {
@@ -48,7 +47,8 @@ export async function status() {
 async function ready(kind) {
   const gpu = await status();
   if (!gpu.connected) throw new Error('원격 ComfyUI 연결 대기');
-  if (gpu.free === null || gpu.free < minVRAM[kind] * 1024 ** 3) throw new Error('GPU 여유 대기 · ' + minVRAM[kind] + 'GB 필요');
+  // vram_free counts models ComfyUI itself keeps cached; ComfyUI evicts them for a new job,
+  // so gate on the remote queue being empty instead of free memory.
   const data = await json('/prompt');
   if (data.exec_info?.queue_remaining !== 0) throw new Error('원격 GPU에 다른 작업이 있어 순서를 기다리는 중');
 }
@@ -106,7 +106,8 @@ function graphFor(job, folder) {
     graph['105:15'].inputs.noise_seed = job.seed;
     graph['105:111'].inputs.value = Math.min(4,Math.max(2.1,job.seconds));
     graph['105:126'].inputs.value = true;
-    graph['119'].inputs.megapixels = 0.2;
+    graph['115'].inputs.aspect_ratio = '9:16 (Portrait Widescreen)';
+    graph['115'].inputs.megapixels = 0.4;
     delete graph['105:91'].inputs.audio;
     graph['92'].inputs.filename_prefix = job.prefix;
   }
