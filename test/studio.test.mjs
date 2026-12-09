@@ -117,4 +117,28 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   assert.equal(applied.project.scenes[1].note,'기존 메모');
   const repeated = await (await post(approve,{rev:applied.project.rev})).json();
   assert.equal(repeated.project.rev,applied.project.rev);
+
+  const beforeCaption=(await (await get(endpoint)).json()).project;
+  const caption='\n📖 오늘의 기록\n\n#퇴사일기 #기록\n';
+  assert.equal(beforeCaption.caption,'');
+  assert.equal((await post(endpoint,{caption})).status,409);
+  assert.equal((await post(endpoint,{caption,rev:beforeCaption.rev-1})).status,409);
+  assert.equal((await post(endpoint,{caption:'📖'.repeat(2201),rev:beforeCaption.rev})).status,400);
+  assert.equal((await post('/api/projects/'+youtube.id,{caption,rev:applied.project.rev})).status,400);
+  const boundary=await post(endpoint,{caption:'📖'.repeat(2200),rev:beforeCaption.rev});
+  assert.equal(boundary.status,200);
+
+  const captionFile=path.join(directory,'caption.txt');
+  await writeFile(captionFile,caption);
+  const cliOptions={cwd:new URL('../',import.meta.url),env:{...process.env,STUDIO_PORT:String(port)}};
+  const byFile=await run(process.execPath,['cli.mjs','caption',state.project.id,captionFile],cliOptions);
+  assert.equal(JSON.parse(byFile.stdout).project.caption,caption);
+  const stdin=spawn(process.execPath,['cli.mjs','caption',state.project.id,'-'],cliOptions);
+  stdin.stdin.end(caption+'📖\n');
+  const [exitCode]=await once(stdin,'exit');
+  assert.equal(exitCode,0);
+  const afterCaption=(await (await get(endpoint)).json()).project;
+  assert.equal(afterCaption.caption,caption+'📖\n');
+  assert.equal(afterCaption.brief,beforeCaption.brief);
+  assert.deepEqual(afterCaption.scenes,beforeCaption.scenes);
 });
