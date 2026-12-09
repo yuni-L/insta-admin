@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addProject, asset, atomic, fail, folder, idPattern, jobList, list, mediaPattern, newScene, now, project, saveProject, sceneOf, uid, validateWorkspace, workspaceOf } from './store.mjs';
 import { advance,busyJob,command,connection,status } from './remote.mjs';
+import { bilingualFiles,createBilingual,validateBilingual } from './bilingual.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.STUDIO_PORT || 8765);
@@ -94,17 +95,31 @@ function exportMatches(record,entry) {
       inputs.every((scene,index)=>scene && Object.entries(scene).every(([name,value])=>value===manifest.scenes[index][name]));
   } catch { return false; }
 }
-function jobStatus(record) {
-  const jobs = jobList(record.id);
-  const scenes = record.scenes.map(scene=>{
+function scenesWithMedia(record,jobs) {
+  return record.scenes.map(scene=>{
     const generated = jobs.filter(job=>job.scene===scene.id && ['cleanup','complete'].includes(job.status))
       .flatMap(job=>(job.outputs || []).map(output=>({file:output.local,kind:job.kind,label:job.kind==='image'?'ComfyUI 생성 이미지':'ComfyUI 생성 영상'})));
     return {...scene,versions:[...scene.versions,...generated]};
   });
-  const project={...record,scenes,workspace:workspaceOf(record.workspace)};
+}
+const production=createBilingual({
+  readiness:record=>timelineInputs({...record,scenes:scenesWithMedia(record,jobList(record.id))}),
+  locks:renderLocks,python,renderer:path.join(root,'render-bilingual.py')
+});
+function startProduction() {
+  void production.runNext().catch(error=>console.error(error.message));
+}
+function queueProduction(record,options) {
+  const queued=production.queue(record,options);
+  if (queued) setImmediate(startProduction);
+  return queued;
+}
+function jobStatus(record) {
+  const jobs=jobList(record.id);
+  const project={...record,scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
   const exports=record.exports || [];
   return {project,jobs:jobs.map(({prompt,seed,...job})=>job),gpu,exports,
-    exportCurrent:exportMatches(project,exports.at(-1)),rendering:renderLocks.has(record.id)};
+    exportCurrent:exportMatches(project,exports.at(-1)),rendering:renderLocks.has(record.id),production:production.publicView(record)};
 }
 function checkRev(record,body) {
   if (body.rev !== undefined && record.rev !== body.rev) throw fail('다른 창이나 터미널에서 먼저 저장했습니다. 새로고침 후 다시 적용해 주세요.',409);
@@ -113,6 +128,8 @@ function patchScene(id,sceneId,body) {
   const record = project(id);
   checkRev(record,body);
   const scene = sceneOf(record,sceneId);
+  const allApproved=record.scenes.every(item=>item.status==='approved');
+  if (record.bilingual && (('text' in body&&body.text!==scene.text)||('seconds' in body&&body.seconds!==scene.seconds))) scene.status='pending';
   if ('title' in body) scene.title = short(body.title,100);
   if ('text' in body) scene.text = short(body.text,900);
   if ('prompt' in body) scene.prompt = short(body.prompt,4000);
@@ -129,7 +146,9 @@ function patchScene(id,sceneId,body) {
     if (body.status === 'approved' && !sceneOf(jobStatus(record).project,sceneId).versions.length) throw fail('승인할 후보가 없습니다.');
     scene.status = body.status;
   }
-  return jobStatus(saveProject(record));
+  saveProject(record);
+  if (!allApproved&&record.scenes.every(item=>item.status==='approved')) queueProduction(record);
+  return jobStatus(record);
 }
 async function upload(req,id,url) {
   const record = project(id);
@@ -220,7 +239,7 @@ async function dispatch(req,res) {
   const [route,id,view,item,filename] = parts;
   if (req.method === 'GET' && ['','index.html','studio.css','studio.js'].includes(route) && parts.length === 1) return sendFile(req,res,path.join(root,'web',route || 'index.html'));
   if (req.method === 'GET' && route==='media' && parts.length===3) return sendFile(req,res,asset(id,view),url.searchParams.has('download'));
-  if (req.method === 'GET' && route==='exports' && parts.length===4 && /^[a-f0-9]{8}$/.test(view) && ['timeline.mp4','capcut.zip','captions.srt'].includes(item)) return sendFile(req,res,path.join(folder(id),'exports',view,item),url.searchParams.has('download'));
+  if (req.method === 'GET' && route==='exports' && parts.length===4 && /^[a-f0-9]{8}$/.test(view) && ['timeline.mp4','capcut.zip','captions.srt',...bilingualFiles].includes(item)) return sendFile(req,res,path.join(folder(id),'exports',view,item),url.searchParams.has('download'));
   if (route!=='api') throw fail('페이지를 찾을 수 없습니다.',404);
   if (req.method==='POST' && req.headers['x-studio-request']!=='1') throw fail('작업실 요청 헤더가 필요합니다.',403);
   if (id==='health' && req.method==='GET') return send(res,{ok:true,gpu});
@@ -275,6 +294,7 @@ async function dispatch(req,res) {
       if ('text' in change) updated.text = short(change.text,900);
       if ('prompt' in change) updated.prompt = short(change.prompt,4000);
       if ('seconds' in change) updated.seconds = duration(change.seconds);
+      if (record.bilingual&&(scene.text!==updated.text||scene.seconds!==updated.seconds)) updated.status='pending';
       return updated;
     });
     if (edits.length + record.scenes.filter(scene=>!ids.has(scene.id)).length > 60) throw fail('장면은 최대 60개입니다.');
@@ -284,6 +304,21 @@ async function dispatch(req,res) {
     if ('brief' in body) record.brief = short(body.brief,12000);
     return send(res,jobStatus(saveProject(record)));
   }
+  if (item==='bilingual-plan') {
+    if (!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
+    checkRev(record,body);
+    record.bilingual=validateBilingual(record,body.scenes);
+    saveProject(record);
+    return send(res,jobStatus(record));
+  }
+  if (item==='bilingual-start') {
+    if (!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
+    checkRev(record,body);
+    if (!queueProduction(record,{retry:true}) && ['waiting','ready',undefined].includes(production.publicView(record)?.state)) {
+      throw fail('승인된 장면과 저장된 한·영 문구를 먼저 확인해 주세요.',409);
+    }
+    return send(res,jobStatus(record));
+  }
   if (item==='approve-scenes') {
     if (!Number.isInteger(body.rev)) throw fail('프로젝트를 새로고침한 뒤 다시 승인해 주세요.',409);
     checkRev(record,body);
@@ -292,6 +327,7 @@ async function dispatch(req,res) {
     if (record.scenes.some(scene=>scene.status!=='approved')) {
       for (const scene of record.scenes) scene.status='approved';
       saveProject(record);
+      queueProduction(record);
     }
     return send(res,jobStatus(record));
   }
@@ -388,5 +424,6 @@ const server=http.createServer((req,res)=>dispatch(req,res).catch(error=>{
   send(res,{error:error.status?error.message:'실행 오류: '+error.message.slice(0,400)},error.status || 500);
 }));
 server.requestTimeout = 950000;
-server.listen(port,host,()=>{console.log(origin);void worker().catch(error=>console.error(error.message));});
+server.listen(port,host,()=>{console.log(origin);startProduction();void worker().catch(error=>console.error(error.message));});
+setInterval(startProduction,2000);
 setInterval(()=>void worker().catch(error=>console.error(error.message)),4500);

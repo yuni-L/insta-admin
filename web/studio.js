@@ -3,6 +3,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({'&':
 const workspaces = {instagram:'인스타',youtube:'유튜브',other:'기타작업실'};
 const workspaceOf = value => Object.hasOwn(workspaces,value) ? value : 'instagram';
 const reviews = {pending:'확인 대기',approved:'승인됨',revise:'수정 요청'};
+const productionSteps={queued:'제작 대기',subtitles:'자막 준비 중',encoding:'한·영 영상 만드는 중'};
 const jobs = {preparing:'제출 대기',uploading:'이미지 전송 중',submitting:'접수 확인 중',queued:'원격 대기',running:'원격 생성 중',receiving:'이 Mac에 저장 중',cleanup:'원격 사본 정리 중',complete:'저장·정리 완료',failed:'실패'};
 let view = null;
 let records = [];
@@ -129,7 +130,14 @@ function drawProjectList() {
       '<section class="sheet empty"><h2>아직 프로젝트가 없어요</h2><p>대화에서 기획을 시작하거나 새 프로젝트를 만들어 주세요.</p>'+
       '<button class="btn primary" data-act="new-project">새 프로젝트</button></section>');
 }
-function projectStatus() {
+function productionAction(production=view.production) {
+  const state=production?.state;
+  if (state==='ready'||state==='failed') return '<button class="btn primary" data-act="bilingual-start">'+
+    (state==='failed'?'한·영 제작 다시 시도':'한·영판 지금 만들기')+'</button>';
+  if (state==='complete') return '<button class="btn primary" data-act="delivery">한·영판 받기</button>';
+  return '';
+}
+function projectStatus(production=view.production) {
   const scenes=view.project.scenes;
   const approved=scenes.filter(scene=>scene.status==='approved').length;
   const needsReview=scenes.findIndex(scene=>scene.status!=='approved'&&chosen(scene));
@@ -138,7 +146,11 @@ function projectStatus() {
   const cleanup=view.jobs.filter(job=>job.status==='cleanup');
   const failedCleanup=cleanup.find(job=>job.cleanupError);
   let next='';
-  if (renderPending || view.rendering) next='영상과 CapCut 자료를 만들고 있어요.';
+  if (productionSteps[production?.state]) next=productionSteps[production.state]+'이에요.';
+  else if (production?.state==='failed') next='한·영 영상 제작에 문제가 생겼어요.';
+  else if (production?.state==='complete') next='한·영 영상이 완성됐어요.';
+  else if (production?.state==='waiting'&&needsReview<0&&missing<0) next='한·영 제작용 장면과 문구를 확인해 주세요.';
+  else if (renderPending || view.rendering) next='영상과 CapCut 자료를 만들고 있어요.';
   else if (needsReview>=0) next=(needsReview+1)+'번 장면을 확인해 주세요.';
   else if (missing>=0) next=(missing+1)+'번 장면에 이미지나 영상을 넣어 주세요.';
   else if (view.exportCurrent) next='영상을 확인하거나 CapCut 자료를 받아 보세요.';
@@ -147,18 +159,22 @@ function projectStatus() {
   else next='대화창에서 콘티를 시작하거나 장면을 추가해 주세요.';
   return '<div class="status-copy"><strong>'+next+'</strong><div class="status-chips">'+
     '<span>'+scenes.length+'장면 중 '+approved+'개 승인</span>'+
+    (production?.state==='failed'?'<span class="wait">'+esc(production.reason)+'</span>':'')+
     (active?'<span class="busy">원격 생성 '+active+'건 진행 중</span>':'')+
     (cleanup.length?'<span class="wait">원격 정리 '+cleanup.length+'건 대기</span>':'')+
     (failedCleanup?'<button type="button" class="text-button" data-act="remote">정리 실패 확인</button>':'')+
     '</div></div>'+
     (needsReview>=0?'<button class="btn primary" data-scene="'+esc(scenes[needsReview].id)+'" data-jump="1">'+(needsReview+1)+'번 장면 보기</button>':
+    production?productionAction(production):
     view.exportCurrent?'<a class="btn primary" href="'+exp(view.exports.at(-1).code,'capcut.zip')+'?download">CapCut 묶음 받기</a>':
     scenes.length&&missing<0&&!renderPending&&!view.rendering?'<button class="btn primary" data-act="render">'+(view.exports.length?'영상 다시 만들기':'영상 만들기')+'</button>':'');
 }
 function player() {
   const latest=view.exports.at(-1);
   const review=view.project.review;
+  const code=view.production?.code;
   const choices=[
+    ...(code?[{label:'한국어 영상',src:exp(code,'short-ko.mp4')},{label:'영어 영상',src:exp(code,'short-en.mp4')}]:[]),
     ...(review?[{label:'가져온 편집본',src:media(review)}]:[]),
     ...(latest?[{label:(view.exportCurrent?'최근 영상':'이전 장면으로 만든 영상')+(latest.burn?' · 자막 포함':' · 편집용'),src:exp(latest.code,'timeline.mp4')}]:[])
   ];
@@ -207,7 +223,19 @@ function drawSelection() {
     '<button class="btn" data-act="request">수정 요청</button><button class="text-button" data-act="edit-scene">장면 편집</button></div>'+
     '<div class="scene-media">'+preview(displayed)+'</div>';
 }
+function bilingualDelivery() {
+  const result=view.production;
+  const code=result.code||result.previous;
+  const labels=[['short-ko.mp4','한국어 무음 영상'],['short-en.mp4','영어 무음 영상'],['short-master.mp4','글자·음성 없는 원본'],['short-ko.srt','CapCut 한국어 SRT'],['short-en.srt','CapCut 영어 SRT']];
+  const heading='<div class="sheet-heading"><h2>한·영 영상</h2></div>';
+  const state=productionSteps[result.state]||(result.state==='failed'?'제작 실패':result.state==='complete'?'제작 완료':result.state==='ready'?'시작할 수 있어요.':'장면 승인과 한·영 문구 확인이 필요해요.');
+  return heading+'<p class="hint">'+state+(result.reason?' · '+esc(result.reason):'')+'</p>'+
+    (code?'<p class="hint">'+(result.code?'CapCut에서 음성을 넣어 주세요. SRT에는 마지막 화면 질문을 뺐어요.':'이전 장면으로 만든 파일')+'</p><div class="actions">'+
+    labels.map(([file,label])=>'<a class="btn" href="'+exp(code,file)+'?download">'+label+'</a>').join('')+'</div>':'')+
+    (result.state==='ready'||result.state==='failed'?'<div class="actions">'+productionAction()+'</div>':'');
+}
 function drawDelivery() {
+  if (view.production) { $('#delivery').innerHTML=bilingualDelivery(); return; }
   const latest=view.exports.at(-1);
   const review=view.project.review;
   const ready=view.project.scenes.length&&view.project.scenes.every(scene=>chosen(scene));
@@ -260,10 +288,10 @@ function advanced(starting) {
     '<button class="btn" data-act="copy-terminal">터미널 명령 복사</button></div></div></details>'+
     '<details class="sheet" id="remote"><summary>원격 작업 <span id="remote-label"></span></summary><div class="detail-body" id="remote-status"></div></details>';
 }
-function drawStatus() {
+function drawStatus(production=view.production) {
   if (showProjects||!view) return;
   const status=$('#project-status');
-  const summary=projectStatus();
+  const summary=projectStatus(production);
   if (!status.contains(document.activeElement)&&status.innerHTML!==summary) status.innerHTML=summary;
   const remoteLabel=view.gpu.connected?'연결됨':view.gpu.configured?'연결 끊김':'설정 안 됨';
   $('#remote-label').textContent=remoteLabel;
@@ -518,6 +546,10 @@ document.addEventListener('click',event=>{
       void mutate(async()=>{await api('reconnect',{}); return api(route());},'원격 연결을 다시 확인했어요.');
       break;
     case 'render': startRender(); break;
+    case 'delivery': $('#delivery').scrollIntoView({block:'start'}); break;
+    case 'bilingual-start':
+      void mutate(()=>api(route('/bilingual-start'),{rev:view.project.rev}),'한·영 영상 제작을 시작했어요.');
+      break;
   }
   if (data.cleanupJob) void mutate(()=>api(route('/cleanup-retry'),{job:data.cleanupJob}),'원격 정리 상태를 다시 확인했어요.');
 });
@@ -549,7 +581,10 @@ document.addEventListener('submit',event=>{
   }
   if (key==='scene') void sceneChange({...body,seconds:Number(body.seconds)},'장면을 저장했어요.',true);
   if (key==='request') void sceneChange({note:body.note,status:'revise'},'수정 요청을 저장했어요. 대화에서 이어갈 수 있어요.',true);
-  if (key==='approve-all') void mutate(()=>api(route('/approve-scenes'),{rev}),'모든 장면을 승인했어요.',{closeModal:true});
+  if (key==='approve-all') {
+    const message=view.production?'모든 장면을 승인했어요. 제작 상태는 프로젝트에서 볼 수 있어요.':'모든 장면을 승인했어요.';
+    void mutate(()=>api(route('/approve-scenes'),{rev}),message,{closeModal:true});
+  }
   if (key==='generate') {
     const scene=current().id;
     const kind=event.submitter?.value;
@@ -640,16 +675,17 @@ setInterval(async()=>{
     const next=await api(route());
     if (view!==before||next.project.id!==pid||working||showProjects) return;
     const changed=JSON.stringify(next.project)!==JSON.stringify(view.project);
+    const productionChanged=JSON.stringify(next.production)!==JSON.stringify(view.production);
     const modalOpen=$('#modal').open;
     const playing=[...document.querySelectorAll('#stage video, #stage audio')].some(item=>!item.paused);
     const interacting=$('#stage').contains(document.activeElement)&&document.activeElement.matches('input, textarea, select');
-    if (changed&&(dirty||modalOpen||playing||interacting)) {
+    if ((changed||productionChanged)&&(dirty||modalOpen||playing||interacting)) {
       view={...before,rendering:next.rendering,gpu:next.gpu,jobs:next.jobs};
-      drawStatus();
+      drawStatus(next.production);
       return;
     }
     view=next;
-    if (changed) {
+    if (changed||productionChanged) {
       records=records.map(record=>record.id===pid ? {...record,title:next.project.title,workspace:workspaceOf(next.project.workspace)} : record);
       setProject(next.project);
       draw();
