@@ -10,13 +10,15 @@ let records = [];
 let sceneId = '';
 let working = false;
 const url = new URL(location.href);
-let initialSection={brief:'planning',edit:'production',export:'delivery'}[url.searchParams.get('tab')];
+let initialSection={brief:'planning',edit:'production',export:'delivery',post:'post-caption'}[url.searchParams.get('tab')];
 let showProjects=url.searchParams.get('view')==='projects';
 let pid = url.searchParams.get('project') || '';
 let workspace = workspaceOf(url.searchParams.get('workspace'));
 let renderPending = false;
 let selectedVersion='';
 let dirty=false;
+let captionDraft=null;
+const captionLimit=2200;
 
 async function api(route,body,raw) {
   const options = body === undefined ? {} : {
@@ -252,6 +254,64 @@ function drawDelivery() {
     (view.exports.length>1?'<details><summary>이전 내보내기</summary><ul class="export-list">'+view.exports.slice(0,-1).reverse().map(entry=>
       '<li><span>'+esc(cleanupTime(entry.at))+' · '+(entry.burn?'자막 포함':'편집용')+'</span><a class="btn" href="'+exp(entry.code,'capcut.zip')+'?download">CapCut 묶음 받기</a></li>').join('')+'</ul></details>':'');
 }
+function drawCaption() {
+  const section=$('#post-caption');
+  if (!section) return;
+  section.innerHTML='<h2 id="post-caption-title">게시 글 (캡션)</h2>'+
+    '<form data-form="caption"><textarea name="caption" rows="8" aria-labelledby="post-caption-title" aria-describedby="caption-count"></textarea>'+
+    '<div class="actions"><button type="submit" class="btn primary">게시 글 저장</button>'+
+    '<button type="button" class="btn" data-act="copy-caption">복사</button><span id="caption-count" class="hint caption-count"></span></div>'+
+    '<p class="hint caption-feedback" role="status"></p></form>';
+  section.querySelector('textarea').value=captionDraft?.text??view.project.caption??'';
+  updateCaptionCount();
+}
+function updateCaptionCount() {
+  const section=$('#post-caption');
+  const count=[...(captionDraft?.text??view.project.caption??'')].length;
+  const invalid=count>captionLimit;
+  const counter=$('#caption-count');
+  counter.textContent=count.toLocaleString('ko-KR')+' / '+captionLimit.toLocaleString('ko-KR')+'자'+(invalid?' · 글자 수 초과':'');
+  counter.classList.toggle('over',invalid);
+  const textarea=section.querySelector('textarea');
+  textarea.setAttribute('aria-invalid',String(invalid));
+  section.querySelector('[type="submit"]').disabled=invalid||!captionDraft;
+  section.querySelector('[data-act="copy-caption"]').disabled=invalid||!count;
+}
+async function copyCaption() {
+  const text=captionDraft?.text??view.project.caption??'';
+  const feedback=$('.caption-feedback');
+  try {
+    await navigator.clipboard.writeText(text);
+    if (feedback.isConnected) feedback.textContent='게시 글을 복사했어요.';
+  } catch {
+    if (!feedback.isConnected) return;
+    showModal('게시 글 복사','<p class="hint">아래의 게시 글을 선택해 복사해 주세요.</p>'+
+      '<textarea rows="8" readonly aria-label="게시 글"></textarea>');
+    const field=$('#modal textarea');
+    field.value=text;
+    field.focus();
+    field.select();
+  }
+}
+function saveCaption() {
+  const draft=captionDraft;
+  if (!draft||[...draft.text].length>captionLimit) return;
+  void mutate(async()=>{
+    const latest=await api(route());
+    if (latest.project.caption!==draft.base&&latest.project.caption!==draft.text) {
+      const message='다른 창에서 게시 글을 먼저 바꿨어요. 입력한 글은 이 화면에 남아 있어요.';
+      $('.caption-feedback').textContent=message;
+      throw Error(message);
+    }
+    const result=latest.project.caption===draft.text ? latest :
+      await api(route(),{caption:draft.text,rev:latest.project.rev});
+    if (captionDraft===draft) captionDraft=null;
+    else if (captionDraft) captionDraft={...captionDraft,base:result.project.caption};
+    return result;
+  },'게시 글을 저장했어요.').then(()=>{
+    if (!captionDraft&&$('.caption-feedback')) $('.caption-feedback').textContent='게시 글을 저장했어요.';
+  });
+}
 function storyFirst() {
   const record=view.project;
   return !record.review&&!view.exports.length&&!record.scenes.some(scene=>
@@ -317,10 +377,12 @@ function draw() {
     '<section id="project-status" class="project-status" aria-label="진행 상태" '+(starting?'hidden':'')+'></section>'+
     (starting ? storyStart()+'<details class="sheet" id="manual-scenes"><summary>직접 장면 쓰기 · 원본 올리기</summary><div class="detail-body">'+sceneSections+'</div></details>'
       : '<div class="review-layout"><section class="sheet video-sheet">'+player()+'</section>'+sceneSections+'</div>')+
-    '<section class="sheet" id="delivery" '+(starting?'hidden':'')+'></section>'+advanced(starting);
+    '<section class="sheet" id="delivery" '+(starting?'hidden':'')+'></section>'+
+    (workspace==='instagram'?'<section class="sheet" id="post-caption" aria-labelledby="post-caption-title"></section>':'')+advanced(starting);
   drawSceneList();
   drawSelection();
   drawDelivery();
+  drawCaption();
   drawStatus();
   if (sameProject) {
     if (draft) for (const [name,value] of draft) $('[data-form="brief"]').elements[name].value=value;
@@ -342,8 +404,9 @@ function draw() {
 }
 
 const newStoryDraft=()=>Boolean($('[data-form="new-project"] textarea')?.value.trim());
-function leaveStory(hasDraft=dirty) {
-  return !hasDraft||window.confirm('아직 저장하지 않은 이야기가 있어요. 저장하지 않고 이동할까요?');
+function leaveStory(hasDraft=dirty||Boolean(captionDraft)) {
+  const message=captionDraft?'아직 저장하지 않은 게시 글이 있어요.':'아직 저장하지 않은 이야기가 있어요.';
+  return !hasDraft||window.confirm(message+' 저장하지 않고 이동할까요?');
 }
 async function copyStory() {
   if (dirty) {
@@ -367,6 +430,7 @@ async function openProject(id) {
   sceneId='';
   selectedVersion='';
   dirty=false;
+  captionDraft=null;
   return next;
 }
 async function switchWorkspace(next) {
@@ -378,6 +442,7 @@ async function switchWorkspace(next) {
   sceneId='';
   selectedVersion='';
   dirty=false;
+  captionDraft=null;
   updateLocation();
 }
 async function mutate(fn,message='저장했어요.',{closeModal=false}={}) {
@@ -479,6 +544,7 @@ document.addEventListener('click',event=>{
   if (data.act==='projects') {
     if (!leaveStory()) return;
     dirty=false;
+    captionDraft=null;
     void mutate(async()=>{
       showProjects=true;
       updateLocation();
@@ -530,6 +596,7 @@ document.addEventListener('click',event=>{
       $('#remote').scrollIntoView({block:'start'});
       break;
     case 'copy-story': void copyStory(); break;
+    case 'copy-caption': void copyCaption(); break;
     case 'copy-terminal':
       void navigator.clipboard.writeText('node cli.mjs show '+view.project.id).then(
         ()=>notice('터미널 명령을 복사했어요.'),()=>notice('이 브라우저에서 복사할 수 없어요.','error'));
@@ -567,11 +634,13 @@ document.addEventListener('submit',event=>{
       sceneId='';
       selectedVersion='';
       dirty=false;
+      captionDraft=null;
       return result;
     },'프로젝트를 만들었어요.',{closeModal:true});
     return;
   }
   const rev=view.project.rev;
+  if (key==='caption') saveCaption();
   if (key==='brief') {
     void mutate(async()=>{
       const result=await api(route(),{...body,rev});
@@ -597,6 +666,13 @@ document.addEventListener('submit',event=>{
 });
 document.addEventListener('input',event=>{
   if (event.target.closest('[data-form="brief"]')) dirty=true;
+  if (event.target.matches('[data-form="caption"] textarea')) {
+    const text=event.target.value;
+    const base=captionDraft?.base??view.project.caption??'';
+    captionDraft=text===base.replace(/\r\n?/g,'\n')?null:{text,base};
+    $('.caption-feedback').textContent='';
+    updateCaptionCount();
+  }
 });
 document.addEventListener('change',event=>{
   const field=event.target;
@@ -643,9 +719,11 @@ document.addEventListener('change',event=>{
 $('#modal').addEventListener('cancel',event=>{
   if (!leaveStory(newStoryDraft())) event.preventDefault();
 });
-$('#modal').addEventListener('close',()=>$('#modal-body').replaceChildren());
+$('#modal').addEventListener('close',event=>{
+  if (!event.currentTarget.open) $('#modal-body').replaceChildren();
+});
 window.addEventListener('beforeunload',event=>{
-  if (dirty||newStoryDraft()) {
+  if (dirty||captionDraft||newStoryDraft()) {
     event.preventDefault();
     event.returnValue='';
   }
@@ -679,7 +757,7 @@ setInterval(async()=>{
     const modalOpen=$('#modal').open;
     const playing=[...document.querySelectorAll('#stage video, #stage audio')].some(item=>!item.paused);
     const interacting=$('#stage').contains(document.activeElement)&&document.activeElement.matches('input, textarea, select');
-    if ((changed||productionChanged)&&(dirty||modalOpen||playing||interacting)) {
+    if ((changed||productionChanged)&&(dirty||captionDraft||modalOpen||playing||interacting)) {
       view={...before,rendering:next.rendering,gpu:next.gpu,jobs:next.jobs};
       drawStatus(next.production);
       return;

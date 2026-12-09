@@ -40,6 +40,7 @@ const short = (value,max) => {
   if (typeof value !== 'string' || value.length > max) throw fail('입력 길이 또는 형식을 확인해 주세요.');
   return value;
 };
+const captionLimit = 2200;
 const duration = value => {
   if (!Number.isFinite(value) || value < 0.5 || value > 30) throw fail('장면 길이는 0.5~30초로 입력해 주세요.');
   return Math.round(value*10)/10;
@@ -116,7 +117,7 @@ function queueProduction(record,options) {
 }
 function jobStatus(record) {
   const jobs=jobList(record.id);
-  const project={...record,scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
+  const project={...record,caption:record.caption??'',scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
   const exports=record.exports || [];
   return {project,jobs:jobs.map(({prompt,seed,...job})=>job),gpu,exports,
     exportCurrent:exportMatches(project,exports.at(-1)),rendering:renderLocks.has(record.id),production:production.publicView(record)};
@@ -267,10 +268,16 @@ async function dispatch(req,res) {
   if (!item && req.method==='POST') {
     const body = await readJSON(req);
     const record = project(view);
+    if ('caption' in body && !Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
     checkRev(record,body);
     if ('title' in body) record.title = short(body.title,100).trim() || record.title;
     if ('brief' in body) record.brief = short(body.brief,12000);
     if ('workspace' in body) record.workspace = validateWorkspace(body.workspace);
+    if ('caption' in body) {
+      if (workspaceOf(record.workspace)!=='instagram') throw fail('인스타 프로젝트에서 게시 글을 저장할 수 있어요.');
+      if (typeof body.caption!=='string' || [...body.caption].length>captionLimit) throw fail('게시 글은 2,200자까지 입력할 수 있어요.');
+      record.caption=body.caption;
+    }
     return send(res,jobStatus(saveProject(record)));
   }
   if (req.method!=='POST') throw fail('요청을 찾을 수 없습니다.',404);
