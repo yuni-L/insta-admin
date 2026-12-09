@@ -1,20 +1,21 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
-const tabs = {brief:'기획',board:'콘티·장면',edit:'영상·음성',export:'검수·내보내기'};
 const workspaces = {instagram:'인스타',youtube:'유튜브',other:'기타작업실'};
 const workspaceOf = value => Object.hasOwn(workspaces,value) ? value : 'instagram';
-const reviews = {pending:'검수 대기',approved:'승인',revise:'수정 요청'};
+const reviews = {pending:'확인 대기',approved:'승인됨',revise:'수정 요청'};
 const jobs = {preparing:'제출 대기',uploading:'이미지 전송 중',submitting:'접수 확인 중',queued:'원격 대기',running:'원격 생성 중',receiving:'이 Mac에 저장 중',cleanup:'원격 사본 정리 중',complete:'저장·정리 완료',failed:'실패'};
 let view = null;
 let records = [];
 let sceneId = '';
 let working = false;
 const url = new URL(location.href);
-let tab = Object.hasOwn(tabs,url.searchParams.get('tab')) ? url.searchParams.get('tab') : 'board';
+let initialSection={brief:'planning',edit:'production',export:'delivery'}[url.searchParams.get('tab')];
+let showProjects=url.searchParams.get('view')==='projects';
 let pid = url.searchParams.get('project') || '';
 let workspace = workspaceOf(url.searchParams.get('workspace'));
-const lastProjects = new Map();
 let renderPending = false;
+let selectedVersion='';
+let dirty=false;
 
 async function api(route,body,raw) {
   const options = body === undefined ? {} : {
@@ -34,147 +35,20 @@ const chosen = scene => scene?.versions.find(version=>version.file===scene.selec
 const current = () => view.project.scenes.find(scene=>scene.id===sceneId) || view.project.scenes[0];
 const notice = (text,kind='') => {
   const target=$('#status-message');
-  target.className = text ? 'banner ' + kind : '';
+  target.className = 'banner '+kind;
   target.textContent = text;
 };
 function thumb(scene) {
   const pick=chosen(scene);
   const image=pick?.kind==='image' ? pick : scene.versions.find(version=>version.kind==='image');
   return image ? '<img src="'+media(image.file)+'" alt="">' :
-    '<span class="empty-still">'+(scene.versions.length?'영상 후보':'이미지를 넣어 주세요')+'</span>';
+    '<span class="empty-still">'+(scene.versions.length?'영상':'미디어 없음')+'</span>';
 }
 function preview(version,attrs='') {
   if (!version) return '<div class="empty-still">미디어가 없습니다</div>';
   if (version.kind==='image') return '<img src="'+media(version.file)+'" alt="'+esc(version.label)+'">';
   const fragment = version.start !== undefined ? '#t='+version.start+','+version.end : '';
   return '<video controls playsinline preload="metadata" src="'+media(version.file)+fragment+'" '+attrs+'></video>';
-}
-function updateLocation() {
-  url.searchParams.set('workspace',workspace);
-  if (pid) url.searchParams.set('project',pid);
-  else url.searchParams.delete('project');
-  history.replaceState(null,'',url);
-}
-function setProject(project) {
-  workspace=workspaceOf(project.workspace);
-  pid=project.id;
-  lastProjects.set(workspace,pid);
-  updateLocation();
-}
-const workspaceRecords = () => records.filter(record=>workspaceOf(record.workspace)===workspace);
-function workspaceOptions(selected) {
-  return Object.entries(workspaces).map(([key,label])=>
-    '<option value="'+key+'" '+(selected===key?'selected':'')+'>'+label+'</option>').join('');
-}
-async function openWorkspace(next) {
-  records=await api('projects');
-  const items=records.filter(record=>workspaceOf(record.workspace)===next);
-  const choice=items.find(record=>record.id===lastProjects.get(next)) || items[0];
-  const result=choice ? await api('projects/'+encodeURIComponent(choice.id)) : null;
-  workspace=next;
-  sceneId='';
-  if (!result) {
-    pid='';
-    view=null;
-    updateLocation();
-  }
-  return result;
-}
-function mast() {
-  $('#connection').hidden=false;
-  const gpu=view.gpu;
-  const remain=view.jobs.filter(job=>job.status==='cleanup').reduce((total,job)=>total+Math.max(0,(job.outputs?.length || 0)+(job.inputRemote?1:0)-(job.cleanupVerified?.length || 0)),0);
-  $('#connection').textContent='ComfyUI '+(gpu.connected?'연결됨':gpu.configured?'연결 끊김':'설정 안 됨');
-  $('#connection').classList.toggle('off',!gpu.connected);
-  $('#connection').title=gpu.gpu || '원격 작업 연결 상태';
-  $('#save-status').textContent=remain ? ('원격 정리 대기 '+remain+'개') : '프로젝트 디스크 저장';
-}
-function projectSwitch() {
-  document.querySelectorAll('[data-workspace]').forEach(button=>{
-    if (button.dataset.workspace===workspace) button.setAttribute('aria-current','page');
-    else button.removeAttribute('aria-current');
-  });
-  $('#production-steps').hidden=!view;
-  $('#project-switch').innerHTML=view
-    ? '<div class="project-list"><select id="project-select" aria-label="'+workspaces[workspace]+' 프로젝트">'+
-      workspaceRecords().map(record=>'<option value="'+esc(record.id)+'" '+(pid===record.id?'selected':'')+'>'+esc(record.title)+'</option>').join('')+
-      '</select><button class="btn" data-act="new-project">새 프로젝트</button></div>'
-    : '';
-}
-function videoPanel(title,source,caption,poster) {
-  return '<section class="panel media-panel"><h2>'+title+'</h2><div class="media-player '+(source?'has-video':'')+'">'+
-    (source?'<video controls playsinline preload="auto" src="'+source+'" '+(poster?'poster="'+poster+'" ':'')+'aria-label="'+title+'"></video>':
-     '<p>'+caption+'</p>')+'</div>'+
-    (source&&caption?'<p class="description player-caption">'+caption+'</p>':'')+'</section>';
-}
-function filePicker(id,label,extensions) {
-  return '<label class="file-picker"><input type="file" id="'+id+'" accept="'+extensions+'"><span class="btn">'+label+'</span></label>';
-}
-function drawStage() {
-  const record=view.project;
-  $('#section-label').textContent=workspaces[workspace]+' · '+tabs[tab];
-  $('.section-head h1').textContent=record.title;
-  $('.section-head .meta').innerHTML='<span>'+record.scenes.length+'장면</span><span>'+Math.round(record.scenes.reduce((sum,scene)=>sum+scene.seconds,0)*10)/10+'초</span><span>9:16 세로</span>';
-  document.querySelectorAll('#production-steps button').forEach(button=>{
-    if (button.dataset.tab===tab) button.setAttribute('aria-current','page');
-    else button.removeAttribute('aria-current');
-  });
-  const stage=$('#stage');
-  if (tab==='brief') {
-    stage.innerHTML='<section class="panel media-panel brief-panel"><h2>기획 메모</h2>'+
-      '<form data-form="brief"><label class="field">프로젝트 이름<input name="title" required maxlength="100" value="'+esc(record.title)+'"></label>'+
-      '<label class="field">작업실<select name="workspace">'+workspaceOptions(workspace)+'</select></label>'+
-      '<label class="field">이 영상이 전할 이야기<textarea name="brief" rows="6" maxlength="12000" placeholder="소재, 핵심 메시지, 콘티에서 살릴 장면을 적어 두세요.">'+esc(record.brief)+'</textarea></label>'+
-      '<div class="media-actions"><button class="btn primary" type="submit">기획 저장</button><button class="btn" type="button" data-tab="board">콘티·장면 보기</button></div></form></section>';
-    return;
-  }
-  if (tab==='board') {
-    const active=current();
-    let start=0;
-    stage.innerHTML='<div class="stage-head"><h2>장면 순서</h2><div class="stage-tools"><small>승인 '+record.scenes.filter(scene=>scene.status==='approved').length+' / '+record.scenes.length+'</small> <button class="btn" data-act="add-scene">장면 추가</button></div></div><div class="grid">'+
-      record.scenes.map((scene,index)=>{
-        const previous=start;
-        start+=scene.seconds;
-        const range=[previous,start].map(value=>Math.round(value*10)/10).join('–');
-        return '<button class="scene" data-scene="'+scene.id+'" aria-pressed="'+(active?.id===scene.id)+'" '+(active?.id===scene.id?'aria-current="true"':'')+'><span class="still">'+thumb(scene)+'<span class="num">'+String(index+1).padStart(2,'0')+'</span></span>'+
-          '<span class="card-body"><span class="card-top"><b>'+esc(scene.title)+'</b><small>'+range+'초</small></span><span class="card-text">'+esc(scene.text || '콘티 문구를 입력해 주세요.')+'</span>'+
-          '<span class="pill '+(scene.status==='approved'?'':'wait')+'">'+reviews[scene.status]+'</span></span></button>';
-      }).join('')+'</div>';
-    return;
-  }
-  const latest=view.exports.at(-1);
-  const review=record.review;
-  if (tab==='edit') {
-    const videoSource=latest ? exp(latest.code,'timeline.mp4') : review ? media(review) : null;
-    const missing=record.scenes.filter(scene=>!chosen(scene)).length;
-    const renderEnabled=record.scenes.length>0 && missing===0 && !renderPending;
-    stage.innerHTML='<div class="media-workspace">'+
-      videoPanel(latest?'최근 렌더 미리보기':'영상 미리보기',videoSource,latest?'':review?'기존 검수 영상':'영상 렌더링을 하면 이곳에서 재생할 수 있어요.')+
-      '<div class="media-controls"><section class="panel media-panel"><h2>음성</h2>'+
-      '<p class="description">'+(record.voice?'등록된 음성은 다음 렌더에 들어갑니다.':'영상에 넣을 음성 파일을 선택하세요.')+'</p>'+
-      (record.voice?'<audio controls preload="metadata" src="'+media(record.voice)+'" aria-label="등록된 음성"></audio>':'')+
-      filePicker('voice-input',record.voice?'음성 바꾸기':'음성 파일 선택','.mp3,.m4a,.wav,.aac,.flac')+
-      '</section><section class="panel media-panel"><h2>영상 렌더링</h2>'+
-      '<p class="description">콘티 순서대로 선택한 장면을 이어 붙입니다.</p>'+
-      '<label class="check-option"><input id="burn" type="checkbox"> 영상에 자막 합성</label>'+
-      (!renderEnabled&&!renderPending?'<p class="description">'+(missing?'미디어가 없는 장면이 '+missing+'개 있습니다.':'먼저 장면을 추가해 주세요.')+'</p>':'')+
-      '<div class="media-actions"><button class="btn primary" data-act="render" '+(renderEnabled?'':'disabled')+'>'+(renderPending?'렌더링 중…':'영상 렌더링')+'</button>'+
-      (latest?'<button class="btn" data-tab="export">내보내기 열기</button>':'')+'</div></section></div></div>';
-    return;
-  }
-  stage.innerHTML='<div class="media-workspace">'+
-    videoPanel('편집본 미리보기',review?media(review):null,review?'프로젝트에 저장된 검수 영상':'CapCut에서 내보낸 영상을 가져오면 이곳에서 검수할 수 있어요.')+
-    '<div class="media-controls"><section class="panel media-panel"><h2>CapCut 자료</h2>'+
-    (latest?'<p class="description">ZIP에 영상, 장면 원본, SRT와 등록된 음성을 담았습니다.</p>'+
-      '<ul class="export-list">'+view.exports.slice().reverse().map(entry=>
-        '<li><div class="export-info"><strong>'+(entry.burn?'자막 합성':'편집용')+' · '+entry.seconds+'초</strong><small>'+esc(cleanupTime(entry.at))+'</small></div>'+
-        '<a class="btn '+(entry===latest?'primary':'')+'" href="'+exp(entry.code,'capcut.zip')+'?download">ZIP 받기</a></li>').join('')+'</ul>':
-      '<p class="description">영상·음성에서 렌더링하면 CapCut 자료를 받을 수 있어요.</p><button class="btn primary" data-tab="edit">영상·음성 열기</button>')+
-    '</section><section class="panel media-panel"><h2>CapCut 편집본</h2><p class="description">완성한 MP4를 이 프로젝트에 저장하고 검수합니다.</p>'+
-    '<div class="media-actions">'+filePicker('review-input',review?'편집본 바꾸기':'편집본 가져오기','.mp4,.mov,.webm')+
-    (review?'<a class="btn" href="'+media(review,true)+'">검수 영상 받기</a>':'')+
-    '</div></section></div></div>';
-
 }
 const cleanupTime = value => new Date(value).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
 function cleanupDetails(job) {
@@ -199,269 +73,532 @@ function remotePanel() {
   const cleanup=pending.filter(job=>job.status==='cleanup');
   const other=[...pending.filter(job=>job.status!=='cleanup'),...known.filter(job=>!pending.includes(job))];
   const relevant=[...cleanup,...other.slice(0,5)];
-  return '<section class="panel" id="remote-panel"><div class="panel-heading"><h2>원격 작업</h2><span class="pill '+(gpu.connected?'':'wait')+'">'+(gpu.connected?'연결됨':gpu.configured?'연결 끊김':'설정 안 됨')+'</span></div>'+
-    (gpu.configured === false ? '<p>원격 생성은 SSH 설정 후 사용할 수 있습니다.</p>' : gpu.connected ? '<p class="description">'+esc(gpu.free===null?'GPU 상태 미확인':'GPU 여유 '+(gpu.free/1024**3).toFixed(1)+'GB')+'</p>' :
-      '<button class="btn wide" data-act="reconnect">기존 연결 복구</button>')+
+  return '<section id="remote-panel"><div class="panel-heading"><h2>원격 작업</h2><span class="pill '+(gpu.connected?'':'wait')+'">'+(gpu.connected?'연결됨':gpu.configured?'연결 끊김':'설정 안 됨')+'</span></div>'+
+    (gpu.configured === false ? '<p>원격 생성 연결이 설정되어 있지 않아요.</p>' : gpu.connected ? '<p class="description">'+esc(gpu.free===null?'GPU 상태 미확인':'GPU 여유 '+(gpu.free/1024**3).toFixed(1)+'GB')+'</p>' :
+      '<button class="btn wide" data-act="reconnect">다시 연결</button>')+
     (relevant.length ? '<ul class="job-steps">'+relevant.map(job=>{
       const scene=view.project.scenes.find(scene=>scene.id===job.scene);
       return '<li><div>'+esc(scene?.title || '장면')+' · '+(job.kind==='image'?'이미지':'영상')+' <span class="job-id" title="'+esc(job.id)+'">'+job.id.slice(0,8)+'</span>'+
         (job.message?'<small class="remote-file">'+esc(job.message)+'</small>':'')+cleanupDetails(job)+'</div><span class="'+(['complete','running'].includes(job.status)?'':'pending')+'">'+(job.cleanupError?'삭제 미확인':jobs[job.status])+'</span></li>';
     }).join('')+'</ul>' : '<p>등록된 원격 작업이 없습니다.</p>')+'</section>';
 }
-function drawInspector() {
+
+function updateLocation() {
+  url.searchParams.set('workspace',workspace);
+  if (pid) url.searchParams.set('project',pid);
+  else url.searchParams.delete('project');
+  if (showProjects) url.searchParams.set('view','projects');
+  else url.searchParams.delete('view');
+  history.replaceState(null,'',url);
+}
+function setProject(project) {
+  workspace=workspaceOf(project.workspace);
+  pid=project.id;
+  updateLocation();
+}
+const workspaceRecords = () => records.filter(record=>workspaceOf(record.workspace)===workspace);
+const workspaceOptions = () => Object.entries(workspaces).map(([key,label])=>
+  '<option value="'+key+'" '+(workspace===key?'selected':'')+'>'+label+'</option>').join('');
+function filePicker(id,label,extensions) {
+  return '<label class="file-picker btn"><input type="file" id="'+id+'" accept="'+extensions+'"><span>'+label+'</span></label>';
+}
+function projectOptions(items) {
+  return items.map(record=>'<option value="'+esc(record.id)+'" '+(pid===record.id?'selected':'')+'>'+esc(record.title)+'</option>').join('');
+}
+function drawNavigation() {
+  document.querySelectorAll('[data-workspace]').forEach(button=>{
+    if (button.dataset.workspace===workspace) button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
+  });
+  $('#project-switch').innerHTML=(view&&!showProjects
+    ? '<select id="project-select" aria-label="프로젝트">'+projectOptions(workspaceRecords())+'</select>' : '')+
+    '<button type="button" class="btn" data-act="new-project">새 프로젝트</button>';
+}
+function cardStatus(record) {
+  if (record.pending-record.cleanup>0) return '생성 중';
+  if (record.cleanup) return '원격 정리 중';
+  if (!record.sceneCount) return '기획';
+  if (record.approved<record.sceneCount) return '장면 '+record.approved+'/'+record.sceneCount+' 승인';
+  return record.videoReady?'영상 보기':'영상 만들기';
+}
+function drawProjectList() {
+  const items=workspaceRecords().slice().reverse();
+  $('#stage').innerHTML='<header class="project-head"><h1>'+workspaces[workspace]+' 프로젝트</h1></header>'+
+    (items.length ? '<div class="project-cards">'+items.map(record=>
+      '<button class="project-card" data-project="'+esc(record.id)+'"><strong>'+esc(record.title)+'</strong><span>'+cardStatus(record)+'</span></button>').join('')+'</div>' :
+      '<section class="sheet empty"><h2>아직 프로젝트가 없어요</h2><p>대화에서 기획을 시작하거나 새 프로젝트를 만들어 주세요.</p>'+
+      '<button class="btn primary" data-act="new-project">새 프로젝트</button></section>');
+}
+function projectStatus() {
+  const scenes=view.project.scenes;
+  const approved=scenes.filter(scene=>scene.status==='approved').length;
+  const needsReview=scenes.findIndex(scene=>scene.status!=='approved'&&chosen(scene));
+  const missing=scenes.findIndex(scene=>!chosen(scene));
+  const active=view.jobs.filter(job=>!['complete','failed','cleanup'].includes(job.status)).length;
+  const cleanup=view.jobs.filter(job=>job.status==='cleanup');
+  const failedCleanup=cleanup.find(job=>job.cleanupError);
+  let next='';
+  if (renderPending || view.rendering) next='영상과 CapCut 자료를 만들고 있어요.';
+  else if (needsReview>=0) next=(needsReview+1)+'번 장면을 확인해 주세요.';
+  else if (missing>=0) next=(missing+1)+'번 장면에 이미지나 영상을 넣어 주세요.';
+  else if (view.exportCurrent) next='영상을 확인하거나 CapCut 자료를 받아 보세요.';
+  else if (view.exports.length) next='현재 장면으로 영상을 다시 만들어 주세요.';
+  else if (scenes.length) next='승인한 장면으로 영상을 만들 수 있어요.';
+  else next='대화창에서 콘티를 시작하거나 장면을 추가해 주세요.';
+  return '<div class="status-copy"><strong>'+next+'</strong><div class="status-chips">'+
+    '<span>'+scenes.length+'장면 중 '+approved+'개 승인</span>'+
+    (active?'<span class="busy">원격 생성 '+active+'건 진행 중</span>':'')+
+    (cleanup.length?'<span class="wait">원격 정리 '+cleanup.length+'건 대기</span>':'')+
+    (failedCleanup?'<button type="button" class="text-button" data-act="remote">정리 실패 확인</button>':'')+
+    '</div></div>'+
+    (needsReview>=0?'<button class="btn primary" data-scene="'+esc(scenes[needsReview].id)+'" data-jump="1">'+(needsReview+1)+'번 장면 보기</button>':
+    view.exportCurrent?'<a class="btn primary" href="'+exp(view.exports.at(-1).code,'capcut.zip')+'?download">CapCut 묶음 받기</a>':
+    scenes.length&&missing<0&&!renderPending&&!view.rendering?'<button class="btn primary" data-act="render">'+(view.exports.length?'영상 다시 만들기':'영상 만들기')+'</button>':'');
+}
+function player() {
+  const latest=view.exports.at(-1);
+  const review=view.project.review;
+  const choices=[
+    ...(review?[{label:'가져온 편집본',src:media(review)}]:[]),
+    ...(latest?[{label:(view.exportCurrent?'최근 영상':'이전 장면으로 만든 영상')+(latest.burn?' · 자막 포함':' · 편집용'),src:exp(latest.code,'timeline.mp4')}]:[])
+  ];
+  return '<div class="sheet-heading"><h2>영상 미리보기</h2>'+
+    (choices.length>1?'<select id="preview-source" aria-label="미리 볼 영상">'+choices.map(item=>
+      '<option value="'+item.src+'">'+item.label+'</option>').join('')+'</select>':
+      choices.length?'<span class="muted">'+choices[0].label+'</span>':'')+'</div>'+
+    (choices.length?'<video class="main-video" controls playsinline preload="metadata" src="'+choices[0].src+'" aria-label="프로젝트 영상"></video>':
+    '<div class="video-placeholder"><span aria-hidden="true">▶</span><p>아직 완성 영상이 없어요.</p><small>장면을 먼저 확인할 수 있어요.</small></div>');
+}
+function drawSceneList() {
+  const scenes=view.project.scenes;
+  const active=current();
+  const available=scenes.length && scenes.every(scene=>chosen(scene));
+  const unapproved=scenes.some(scene=>scene.status!=='approved');
+  $('#scene-list').innerHTML='<div class="sheet-heading"><h2>장면 <span class="count">'+scenes.length+'</span></h2>'+
+    (available&&unapproved?'<button class="btn" data-act="approve-all">전체 승인</button>':'')+'</div>'+
+    (scenes.length?'<div class="scene-scroll">'+scenes.map((scene,index)=>{
+      const label=!chosen(scene)?'파일 필요':reviews[scene.status];
+      return '<button class="scene-chip" data-scene="'+esc(scene.id)+'" aria-label="'+esc((index+1)+'번 '+scene.title+' · '+label)+'" aria-pressed="'+(active?.id===scene.id)+'">'+
+        '<span class="thumb" title="'+esc(scene.title)+'">'+thumb(scene)+'</span><span class="chip-number">'+(index+1)+'번</span><span class="chip-status '+esc(scene.status)+'">'+label+'</span></button>';
+    }).join('')+'</div>':'<p class="muted">장면이 없어요. 대화에서 콘티를 저장하거나 직접 추가할 수 있어요.</p>')+
+    (!scenes.length?'<button class="btn" data-act="add-scene">장면 추가</button>':'');
+}
+function drawSelection() {
   const scene=current();
-  let inspector='';
-  if (scene && tab==='board') {
-    const position=view.project.scenes.indexOf(scene);
-    const version=chosen(scene);
-    const comparisons=scene.versions.length+(scene.reference?1:0);
-    const active=view.jobs.some(job=>job.scene===scene.id&&!['complete','failed'].includes(job.status));
-    inspector='<section class="panel"><div class="panel-heading"><h2>'+ (position+1)+'. '+esc(scene.title)+'</h2><span class="pill '+(scene.status==='approved'?'':'wait')+'">'+reviews[scene.status]+'</span></div>'+
-      '<div class="media-actions">'+filePicker('scene-image-input','이미지 올리기','.jpg,.jpeg,.png,.webp')+
-      filePicker('scene-video-input','영상 올리기','.mp4,.mov,.webm')+
-      (comparisons>1?'<button class="btn" data-act="compare">버전 비교</button>':'')+'</div>'+
-      '<form data-form="scene"><label class="field">장면 이름<input id="scene-title" name="title" maxlength="100" value="'+esc(scene.title)+'"></label>'+
-      '<label class="field">콘티 문구<textarea name="text" rows="2" maxlength="900">'+esc(scene.text)+'</textarea></label>'+
-      '<div class="between"><label class="field">길이(초)<input name="seconds" type="number" min=".5" max="30" step=".1" value="'+scene.seconds+'"></label>'+
-      '<div class="row"><button type="button" class="btn" data-order="-1" aria-label="앞으로" '+(!position?'disabled':'')+'>↑</button><button type="button" class="btn" data-order="1" aria-label="뒤로" '+(position===view.project.scenes.length-1?'disabled':'')+'>↓</button></div></div>'+
-      '<label class="field">검수 메모<textarea name="note" rows="2" maxlength="2000">'+esc(scene.note)+'</textarea></label>'+
-      (version?'<label class="field">선택 후보<select name="selected">'+scene.versions.map((candidate,i)=>'<option value="'+esc(candidate.file)+'" '+(candidate.file===version.file?'selected':'')+'>v'+(i+1)+' · '+esc(candidate.label)+'</option>').join('')+'</select></label>':'')+
-      '<div class="row"><button class="btn">저장</button><button class="btn" value="approved" '+(!version?'disabled':'')+'>승인</button><button class="btn" value="revise">수정 요청</button></div></form></section>'+
-      '<section class="panel"><details class="test-controls" '+(!version?'open':'')+'><summary>미디어 생성</summary>'+
-      '<form data-form="generate"><label class="field">프롬프트<textarea name="prompt" rows="3" required maxlength="4000">'+esc(scene.prompt)+'</textarea></label>'+
-      '<label class="field">영상 기준 이미지<select name="input">'+scene.versions.filter(item=>item.kind==='image').map((item,index)=>'<option value="'+esc(item.file)+'">'+(index+1)+'. '+esc(item.label)+'</option>').join('')+'</select></label>'+
-      '<div class="row"><button class="btn" value="image" '+(active?'disabled':'')+'>이미지 생성</button><button class="btn" value="video" '+(active||!scene.versions.some(item=>item.kind==='image')?'disabled':'')+'>영상 생성</button></div></form>'+
-      '</details></section>';
-  }
-  if (tab==='brief') {
-    const command='node cli.mjs show '+view.project.id;
-    inspector='<section class="panel media-panel terminal-panel"><h2>터미널에서 이어하기</h2>'+
-      '<p class="description">Claude나 Codex에 이 명령을 전달하면 저장된 기획과 콘티를 읽을 수 있어요.</p>'+
-      '<code id="terminal-command">'+esc(command)+'</code><button class="btn" data-act="copy-terminal">명령 복사</button></section>';
-  }
-  if (tab==='edit' || tab==='export') {
-    const approved=view.project.scenes.filter(item=>item.status==='approved').length;
-    const selected=view.project.scenes.filter(item=>chosen(item)).length;
-    inspector='<section class="panel media-panel"><h2>프로젝트 상태</h2><dl class="stage-check">'+
-      '<div><dt>미디어 준비</dt><dd>'+selected+' / '+view.project.scenes.length+'</dd></div>'+
-      '<div><dt>장면 승인</dt><dd>'+approved+' / '+view.project.scenes.length+'</dd></div>'+
-      '<div><dt>음성 파일</dt><dd>'+(view.project.voice?'등록됨':'없음')+'</dd></div></dl>'+
-      '<button class="btn" data-tab="board">콘티·장면 열기</button></section>';
-  }
-  $('#inspector').innerHTML=inspector+'<div id="remote-status">'+remotePanel()+'</div>';
+  const target=$('#selection');
+  target.hidden=!scene;
+  if (!scene) return;
+  const active=chosen(scene);
+  const displayed=scene.versions.find(version=>version.file===selectedVersion)||active;
+  const position=view.project.scenes.indexOf(scene)+1;
+  target.innerHTML='<div class="sheet-heading"><h2 tabindex="-1">'+position+'. '+esc(scene.title)+'</h2><span class="badge '+esc(scene.status)+'">'+
+    (active?reviews[scene.status]:'파일 필요')+'</span></div>'+
+    '<p class="scene-text">'+esc(scene.text || '콘티 문구를 아직 입력하지 않았어요.')+'</p>'+
+    (scene.note?'<p class="scene-note"><strong>확인 메모</strong> '+esc(scene.note)+'</p>':'')+
+    '<div class="actions upload-actions">'+filePicker('scene-image-input','이미지 올리기','.jpg,.jpeg,.png,.webp')+
+    filePicker('scene-video-input','영상 올리기','.mp4,.mov,.webm')+'</div>'+
+    (scene.status==='approved'?'<p class="hint">새 파일을 올리면 이 장면이 다시 확인 대기로 바뀌어요.</p>':'')+
+    (scene.versions.length>1?'<label class="version-field">미리 볼 버전<select id="scene-version">'+scene.versions.map((item,index)=>
+      '<option value="'+esc(item.file)+'" '+(item.file===displayed.file?'selected':'')+'>버전 '+(index+1)+' · '+esc(item.label)+(item.file===active.file?' · 현재 선택':'')+'</option>').join('')+'</select></label>':'')+
+    '<div class="actions scene-decisions">'+
+    (displayed&&displayed.file!==active.file?'<button class="btn primary" data-act="use-version">이 버전으로 선택</button>':'')+
+    (active&&scene.status!=='approved'&&displayed.file===active.file?'<button class="btn primary" data-act="approve-scene">장면 승인</button>':'')+
+    (scene.versions.length>1||scene.reference?'<button class="btn" data-act="compare">나란히 보기</button>':'')+
+    '<button class="btn" data-act="request">수정 요청</button><button class="text-button" data-act="edit-scene">장면 편집</button></div>'+
+    '<div class="scene-media">'+preview(displayed)+'</div>';
+}
+function drawDelivery() {
+  const latest=view.exports.at(-1);
+  const review=view.project.review;
+  const ready=view.project.scenes.length&&view.project.scenes.every(scene=>chosen(scene));
+  const rendering=renderPending||view.rendering;
+  $('#delivery').innerHTML='<div class="sheet-heading"><h2>영상 내보내기</h2></div>'+
+    '<div class="actions">'+(latest?'<a class="btn '+(view.exportCurrent?'primary':'')+'" href="'+exp(latest.code,'capcut.zip')+'?download">'+
+    (view.exportCurrent?'CapCut 묶음 받기':'이전 CapCut 묶음 받기')+'</a>'+
+    '<a class="btn" href="'+exp(latest.code,'timeline.mp4')+'?download">영상 받기</a>':'')+
+    (review?'<a class="btn" href="'+media(review,true)+'">가져온 편집본 받기</a>':'')+
+    '<button class="btn '+(view.exportCurrent?'':'primary')+'" data-act="render" '+(!ready||rendering?'disabled':'')+'>'+
+    (rendering?'영상 만드는 중…':latest?'현재 장면으로 다시 만들기':'영상 만들기')+'</button></div>'+
+    (latest?'<p class="hint">'+(view.exportCurrent?'마지막으로 만든 영상':'현재 장면과 다른 이전 영상')+' · '+esc(cleanupTime(latest.at))+' · '+(latest.burn?'자막 포함':'자막은 ZIP의 SRT 파일')+'</p>':
+    '<p class="hint">'+(ready?'현재 선택한 장면을 순서대로 이어 붙입니다.':'모든 장면에 이미지나 영상을 넣으면 영상을 만들 수 있어요.')+'</p>')+
+    (view.exports.length>1?'<details><summary>이전 내보내기</summary><ul class="export-list">'+view.exports.slice(0,-1).reverse().map(entry=>
+      '<li><span>'+esc(cleanupTime(entry.at))+' · '+(entry.burn?'자막 포함':'편집용')+'</span><a class="btn" href="'+exp(entry.code,'capcut.zip')+'?download">CapCut 묶음 받기</a></li>').join('')+'</ul></details>':'');
+}
+function advanced() {
+  const record=view.project;
+  return '<details class="sheet" id="production"><summary>영상 설정 · 음성 · CapCut 편집본</summary><div class="detail-body">'+
+    '<label class="check-option"><input id="burn" type="checkbox" checked> 만드는 영상에 자막 넣기</label>'+
+    (record.voice?'<audio controls preload="metadata" src="'+media(record.voice)+'" aria-label="등록된 음성"></audio>':'')+
+    '<div class="actions">'+filePicker('voice-input',record.voice?'음성 바꾸기':'음성 올리기','.mp3,.m4a,.wav,.aac,.flac')+
+    filePicker('review-input',record.review?'CapCut 편집본 바꾸기':'CapCut 편집본 가져오기','.mp4,.mov,.webm')+'</div></div></details>'+
+    '<details class="sheet" id="planning"><summary>기획 메모 · 프로젝트 설정</summary><div class="detail-body">'+
+    '<form data-form="brief"><label>프로젝트 이름<input name="title" required maxlength="100" value="'+esc(record.title)+'"></label>'+
+    '<label>작업실<select name="workspace">'+workspaceOptions()+'</select></label>'+
+    '<label>기획 메모<textarea name="brief" rows="6" maxlength="12000">'+esc(record.brief)+'</textarea></label>'+
+    '<button type="submit" class="btn primary">기획 저장</button></form>'+
+    '<div class="actions"><button class="btn" data-act="add-scene">장면 추가</button><button class="btn" data-act="copy-terminal">터미널 명령 복사</button></div></div></details>'+
+    '<details class="sheet" id="remote"><summary>원격 작업 <span id="remote-label"></span></summary><div class="detail-body" id="remote-status"></div></details>';
+}
+function drawStatus() {
+  if (showProjects||!view) return;
+  const status=$('#project-status');
+  const summary=projectStatus();
+  if (!status.contains(document.activeElement)&&status.innerHTML!==summary) status.innerHTML=summary;
+  const remoteLabel=view.gpu.connected?'연결됨':view.gpu.configured?'연결 끊김':'설정 안 됨';
+  $('#remote-label').textContent=remoteLabel;
+  if (!$('#remote-status').contains(document.activeElement)) $('#remote-status').innerHTML=remotePanel();
 }
 function draw() {
-  projectSwitch();
-  if (!view) {
-    $('#section-label').textContent='작업실';
-    $('.section-head h1').textContent=workspaces[workspace];
-    $('.section-head .meta').replaceChildren();
-    $('#save-status').textContent='로컬 프로젝트 저장';
-    $('#connection').hidden=true;
-    $('#inspector').replaceChildren();
-    $('#stage').innerHTML='<section class="panel media-panel"><h2>아직 프로젝트가 없습니다</h2><button class="btn primary" data-act="new-project">새 프로젝트</button></section>';
+  drawNavigation();
+  if (showProjects||!view) {
+    drawProjectList();
     return;
   }
-  mast();
-  drawStage();
-  drawInspector();
+  const open=[...document.querySelectorAll('#stage > details[open]')].map(detail=>detail.id);
+  const oldBurn=$('#burn')?.checked;
+  const sameProject=$('#episode')?.dataset.id===pid;
+  const oldScroll=$('.scene-scroll')?.scrollLeft;
+  const oldSource=$('#preview-source')?.value;
+  const draft=dirty&&sameProject ? new FormData($('[data-form="brief"]')) : null;
+  const record=view.project;
+  $('#stage').innerHTML='<header id="episode" class="project-head" data-id="'+esc(pid)+'"><button class="text-button back" data-act="projects">← 프로젝트 목록</button>'+
+    '<h1>'+esc(record.title)+'</h1></header>'+
+    '<section id="project-status" class="project-status" aria-label="진행 상태"></section>'+
+    '<div class="review-layout"><section class="sheet video-sheet">'+player()+'</section>'+
+    '<div class="scene-column"><section class="sheet" id="scene-list"></section><section class="sheet" id="selection"></section></div></div>'+
+    '<section class="sheet" id="delivery"></section>'+advanced();
+  drawSceneList();
+  drawSelection();
+  drawDelivery();
+  drawStatus();
+  if (sameProject) {
+    if (draft) for (const [name,value] of draft) $('[data-form="brief"]').elements[name].value=value;
+    for (const id of open) if (document.getElementById(id)?.matches('details')) document.getElementById(id).open=true;
+    if (oldBurn!==undefined) $('#burn').checked=oldBurn;
+    if (oldScroll&&$('.scene-scroll')) $('.scene-scroll').scrollLeft=oldScroll;
+    const playerSource=$('#preview-source');
+    if (oldSource&&playerSource&&[...playerSource.options].some(option=>option.value===oldSource)) {
+      playerSource.value=oldSource;
+      $('.main-video').src=oldSource;
+    }
+  }
+  if (initialSection) {
+    const section=document.getElementById(initialSection);
+    if (section?.matches('details')) section.open=true;
+    if (section) requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
+    initialSection=null;
+  }
 }
-async function mutate(fn,text='저장했습니다.') {
-  if (working) return;
+
+async function openProject(id) {
+  const next=await api('projects/'+encodeURIComponent(id));
+  showProjects=false;
+  sceneId='';
+  selectedVersion='';
+  dirty=false;
+  return next;
+}
+async function switchWorkspace(next) {
+  records=await api('projects');
+  workspace=next;
+  view=null;
+  pid='';
+  showProjects=true;
+  sceneId='';
+  selectedVersion='';
+  dirty=false;
+  updateLocation();
+}
+async function mutate(fn,message='저장했어요.',{closeModal=false}={}) {
+  if (working) {
+    notice('진행 중인 작업이 끝난 뒤 다시 시도해 주세요.');
+    return;
+  }
   working=true;
+  const modal=$('#modal');
+  const submit=modal.querySelector('[type="submit"]');
+  if (submit) submit.disabled=true;
   try {
     const result=await fn();
     if (result?.project) {
       setProject(result.project);
       view=result;
-      records=await api('projects');
     }
+    records=await api('projects');
+    if (closeModal&&modal.open) modal.close();
     draw();
-    notice(text);
+    notice(message);
   } catch(error) {
-    notice(error.message,'error');
+    if (modal.open) modal.querySelector('.modal-error').textContent=error.message;
+    else notice(error.message,'error');
   } finally {
+    if (submit) submit.disabled=false;
     working=false;
   }
+}
+function showModal(title,content) {
+  $('#modal-body').innerHTML='<header class="sheet-heading"><h2 id="modal-title">'+esc(title)+'</h2><button class="btn" data-act="close">닫기</button></header>'+
+    '<p class="modal-error" role="alert"></p>'+content;
+  $('#modal').showModal();
 }
 function compare() {
   const scene=current();
   const a=chosen(scene);
-  const b=scene.versions.slice().reverse().find(version=>version.file!==a?.file) ||
-    (scene.reference ? {...scene.reference,kind:'video',label:'기존 움직이는 릴스'} : null);
-  $('#compare-body').innerHTML='<div class="panel-heading"><h2 id="compare-title">'+esc(scene.title)+' · 버전 비교</h2><button class="btn" data-act="close">닫기</button></div>'+
-    '<div class="compare-grid"><figure>'+preview(a)+'<figcaption>'+esc(a?.label)+'</figcaption></figure><figure>'+preview(b)+'<figcaption>'+esc(b?.label)+'</figcaption></figure></div>';
-  $('#compare').showModal();
+  const b=scene.versions.find(version=>version.file===selectedVersion&&version.file!==a?.file)||
+    scene.versions.slice().reverse().find(version=>version.file!==a?.file)||
+    (scene.reference?{...scene.reference,kind:'video',label:'기존 움직이는 영상'}:null);
+  const pick=scene.versions.some(version=>version.file===b?.file);
+  showModal(scene.title+' · 버전 비교',
+    '<div class="compare-grid"><figure>'+preview(a)+'<figcaption>현재 선택 · '+esc(a?.label)+'</figcaption></figure>'+
+    '<figure>'+preview(b)+'<figcaption>'+esc(b?.label)+(pick?' <button type="button" class="btn primary" data-pick="'+esc(b.file)+'">이 버전으로 선택</button>':'')+'</figcaption></figure></div>');
+}
+function editScene() {
+  const scene=current();
+  const position=view.project.scenes.indexOf(scene);
+  const active=view.jobs.some(job=>job.scene===scene.id&&!['complete','failed'].includes(job.status));
+  const images=scene.versions.filter(version=>version.kind==='image');
+  showModal('장면 편집',
+    '<form data-form="scene"><label>장면 이름<input name="title" maxlength="100" value="'+esc(scene.title)+'"></label>'+
+    '<label>콘티 문구<textarea name="text" rows="3" maxlength="900">'+esc(scene.text)+'</textarea></label>'+
+    '<label>길이(초)<input name="seconds" type="number" min=".5" max="30" step=".1" required value="'+scene.seconds+'"></label>'+
+    '<label>확인 메모<textarea name="note" rows="2" maxlength="2000">'+esc(scene.note)+'</textarea></label>'+
+    '<button class="btn primary" type="submit">장면 저장</button></form>'+
+    '<div class="actions"><button type="button" class="btn" data-order="-1" '+(!position?'disabled':'')+'>앞으로 옮기기</button>'+
+    '<button type="button" class="btn" data-order="1" '+(position===view.project.scenes.length-1?'disabled':'')+'>뒤로 옮기기</button></div>'+
+    '<details><summary>프롬프트 · 원격 생성</summary><form data-form="generate">'+
+    '<label>프롬프트<textarea name="prompt" rows="3" required maxlength="4000">'+esc(scene.prompt)+'</textarea></label>'+
+    (images.length?'<label>영상 기준 이미지<select name="input">'+images.map((item,index)=>'<option value="'+esc(item.file)+'">'+
+    (index+1)+'. '+esc(item.label)+'</option>').join('')+'</select></label>':'')+
+    '<div class="actions"><button class="btn" value="image" '+(active?'disabled':'')+'>이미지 생성</button>'+
+    '<button class="btn" value="video" '+(active||!images.length?'disabled':'')+'>영상 생성</button></div></form></details>');
+}
+function sceneChange(body,message='장면을 저장했어요.',closeModal=false) {
+  const scene=current();
+  return mutate(()=>api(route('/scene/'+scene.id),{...body,rev:view.project.rev}),message,{closeModal});
+}
+function startRender() {
+  if (working||renderPending||view.rendering) return;
+  const burn=$('#burn').checked;
+  renderPending=true;
+  drawStatus();
+  drawDelivery();
+  notice('영상과 CapCut 자료를 만들고 있어요.');
+  void mutate(async()=>{
+    try { return await api(route('/export'),{burn}); }
+    finally { renderPending=false; }
+  },'영상을 만들었어요. 미리 보거나 CapCut 자료를 받아 보세요.').finally(()=>{
+    drawStatus();
+    if ($('#delivery')) drawDelivery();
+  });
 }
 document.addEventListener('click',event=>{
   const button=event.target.closest('button');
-  if(!button)return;
-  const nextWorkspace=button.dataset.workspace;
-  if (nextWorkspace) {
-    if (workspace!==nextWorkspace) void mutate(()=>openWorkspace(nextWorkspace),'');
-    return;
-  }
-  if(button.dataset.act==='new-project') {
-    const title=prompt('새 영상 프로젝트 이름');
-    if(title?.trim()) void mutate(async()=>{
-      const result=await api('projects',{title,workspace});
-      sceneId='';tab='brief';url.searchParams.set('tab',tab);return result;
-    },'프로젝트를 만들었습니다.');
-    return;
-  }
-  if(!view)return;
+  if (!button) return;
   const data=button.dataset;
-  if (data.tab) {
-    tab=data.tab;
-    url.searchParams.set('tab',tab);
-    history.replaceState(null,'',url);
-    drawStage();
-    drawInspector();
-  } else if (data.scene) {
-    sceneId=data.scene;
-    drawStage();
-    drawInspector();
-    if (matchMedia('(max-width: 680px)').matches) $('#inspector').scrollIntoView({block:'start'});
-  } else if (data.order) {
-    void mutate(()=>api(route('/reorder'),{rev:view.project.rev,scene:current().id,delta:Number(data.order)}));
+  if (data.act==='close') { $('#modal').close(); return; }
+  if (working) return;
+  if (data.workspace) {
+    if (data.workspace!==workspace||!showProjects) void mutate(()=>switchWorkspace(data.workspace),'');
+    return;
   }
-  if (button.id==='connection') $('#remote-panel').scrollIntoView({block:'nearest'});
-  if (data.act==='compare') compare();
-  if (data.act==='close') $('#compare').close();
-  if (data.act==='copy-terminal') {
-    const command=$('#terminal-command');
-    void navigator.clipboard.writeText(command.textContent).then(
-      ()=>{ button.textContent='복사됨'; },
-      ()=>{ notice('복사가 제한되었습니다. 명령을 선택해 복사해 주세요.','error'); }
-    );
+  if (data.project) {
+    void mutate(()=>openProject(data.project),'');
+    return;
   }
-  if (data.act==='add-scene') void mutate(async()=>{
-    const result=await api(route('/scene'),{rev:view.project.rev});
-    sceneId=result.project.scenes.at(-1).id;
-    return result;
-  },'장면을 추가했습니다.');
-  if (data.act==='reconnect') void mutate(async()=>{
-    await api('reconnect',{});
-    return api(route());
-  },'원격 연결 상태를 새로 확인했습니다.');
-  if (data.cleanupJob) {
-    button.disabled=true;
+  if (data.act==='projects') {
     void mutate(async()=>{
-      const result = await api(route('/cleanup-retry'),{job:data.cleanupJob});
-      return result;
-    },'원격 정리 상태를 갱신했습니다.').finally(()=>{button.disabled=false;});
-  }
-  if (data.act==='render' && !renderPending) {
-    const burn=$('#burn').checked;
-    renderPending=true;
-    drawStage();
-    notice('영상과 CapCut 자료를 준비하고 있습니다.');
-    void mutate(async()=>{
-      try { return await api(route('/export'),{burn}); }
-      finally { renderPending=false; }
-    },'렌더링을 마쳤습니다. 검수·내보내기에서 받을 수 있어요.').finally(()=>{
-      renderPending=false;
-      if(tab==='edit')drawStage();
-    });
-  }
-});
-document.addEventListener('submit',event=>{
-  const form=event.target;
-  if(!form.dataset.form)return;
-  event.preventDefault();
-  const body=Object.fromEntries(new FormData(form));
-  const key=form.dataset.form;
-  const rev=view.project.rev;
-  if (key==='brief') void mutate(()=>api(route(),{...body,rev}));
-  if (key==='scene') {
-    const status=event.submitter?.value || undefined;
-    void mutate(()=>api(route('/scene/'+current().id),{...body,rev,seconds:Number(body.seconds),status}));
-  }
-  if (key==='generate') {
-    const scene=current().id;
-    const kind=event.submitter.value;
-    void mutate(async()=>{
-      await api(route('/scene/'+scene),{prompt:body.prompt,rev});
-      return api(route('/jobs'),{...body,kind,scene});
-    },'작업 ID를 저장했습니다. 원격 작업에서 진행 상태를 볼 수 있어요.');
-  }
-});
-document.addEventListener('change',event=>{
-  const field=event.target;
-  if(field.id==='project-select') {
-    if(working)return;
-    const next=field.value;
-    void mutate(async()=>{
-      const record=await api('projects/'+encodeURIComponent(next));
-      sceneId='';return record;
+      showProjects=true;
+      updateLocation();
     },'');
     return;
   }
+  if (data.act==='new-project') {
+    showModal('새 프로젝트','<form data-form="new-project"><label>프로젝트 이름<input name="title" required maxlength="100" autofocus></label>'+
+      '<label>작업실<select name="workspace">'+workspaceOptions()+'</select></label><button type="submit" class="btn primary">프로젝트 만들기</button></form>');
+    return;
+  }
+  if (!view||showProjects) return;
+  if (data.scene) {
+    sceneId=data.scene;
+    selectedVersion='';
+    for (const chip of document.querySelectorAll('.scene-chip')) chip.setAttribute('aria-pressed',String(chip.dataset.scene===sceneId));
+    drawSelection();
+    if (data.jump || matchMedia('(max-width: 850px)').matches) {
+      $('#selection').scrollIntoView({block:'nearest'});
+      $('#selection h2').focus({preventScroll:true});
+    }
+    return;
+  }
+  if (data.order) {
+    void mutate(()=>api(route('/reorder'),{rev:view.project.rev,scene:current().id,delta:Number(data.order)}),'장면 순서를 바꿨어요.',{closeModal:true});
+    return;
+  }
+  if (data.pick||data.act==='use-version') {
+    void sceneChange({selected:data.pick||selectedVersion},'이 버전을 장면에 적용했어요.',Boolean(data.pick));
+    return;
+  }
+  switch (data.act) {
+    case 'approve-scene':
+      void sceneChange({status:'approved'},'장면을 승인했어요.');
+      break;
+    case 'approve-all':
+      showModal('전체 장면 승인','<p>각 장면에서 현재 선택한 이미지나 영상을 모두 승인합니다.</p>'+
+        '<form data-form="approve-all"><button type="submit" class="btn primary">전체 승인</button></form>');
+      break;
+    case 'request':
+      showModal('수정 요청','<form data-form="request"><label>어떤 부분을 바꿀까요?<textarea name="note" rows="3" maxlength="2000" autofocus>'+esc(current().note)+'</textarea></label>'+
+        '<button type="submit" class="btn primary">수정 요청 저장</button></form>');
+      break;
+    case 'edit-scene': editScene(); break;
+    case 'compare': compare(); break;
+    case 'remote':
+      $('#remote').open=true;
+      $('#remote').scrollIntoView({block:'start'});
+      break;
+    case 'copy-terminal':
+      void navigator.clipboard.writeText('node cli.mjs show '+view.project.id).then(
+        ()=>notice('터미널 명령을 복사했어요.'),()=>notice('이 브라우저에서 복사할 수 없어요.','error'));
+      break;
+    case 'add-scene':
+      void mutate(async()=>{
+        const result=await api(route('/scene'),{rev:view.project.rev});
+        sceneId=result.project.scenes.at(-1).id;
+        selectedVersion='';
+        return result;
+      },'장면을 추가했어요.').then(()=>$('#selection')?.scrollIntoView({block:'nearest'}));
+      break;
+    case 'reconnect':
+      void mutate(async()=>{await api('reconnect',{}); return api(route());},'원격 연결을 다시 확인했어요.');
+      break;
+    case 'render': startRender(); break;
+  }
+  if (data.cleanupJob) void mutate(()=>api(route('/cleanup-retry'),{job:data.cleanupJob}),'원격 정리 상태를 다시 확인했어요.');
+});
+document.addEventListener('submit',event=>{
+  const form=event.target;
+  const key=form.dataset.form;
+  if (!key) return;
+  event.preventDefault();
+  const body=Object.fromEntries(new FormData(form));
+  if (key==='new-project') {
+    void mutate(async()=>{
+      const result=await api('projects',body);
+      showProjects=false;
+      sceneId='';
+      selectedVersion='';
+      dirty=false;
+      return result;
+    },'프로젝트를 만들었어요.',{closeModal:true});
+    return;
+  }
+  const rev=view.project.rev;
+  if (key==='brief') {
+    void mutate(async()=>{
+      const result=await api(route(),{...body,rev});
+      dirty=false;
+      return result;
+    },'기획을 저장했어요.');
+  }
+  if (key==='scene') void sceneChange({...body,seconds:Number(body.seconds)},'장면을 저장했어요.',true);
+  if (key==='request') void sceneChange({note:body.note,status:'revise'},'수정 요청을 저장했어요. 대화에서 이어갈 수 있어요.',true);
+  if (key==='approve-all') void mutate(()=>api(route('/approve-scenes'),{rev}),'모든 장면을 승인했어요.',{closeModal:true});
+  if (key==='generate') {
+    const scene=current().id;
+    const kind=event.submitter?.value;
+    if (!kind) return;
+    void mutate(async()=>{
+      await api(route('/scene/'+scene),{prompt:body.prompt,rev});
+      return api(route('/jobs'),{...body,kind,scene});
+    },'원격 생성에 접수했어요.',{closeModal:true});
+  }
+});
+document.addEventListener('input',event=>{
+  if (event.target.closest('[data-form="brief"]')) dirty=true;
+});
+document.addEventListener('change',event=>{
+  const field=event.target;
+  if (field.id==='project-select') {
+    if (working) { field.value=pid; return; }
+    void mutate(()=>openProject(field.value),'');
+    return;
+  }
+  if (field.id==='preview-source') {
+    $('.main-video').src=field.value;
+    return;
+  }
+  if (field.id==='scene-version') {
+    selectedVersion=field.value;
+    drawSelection();
+    $('#scene-version')?.focus({preventScroll:true});
+    return;
+  }
   const file=field.files?.[0];
-  if(!file)return;
+  if (!file||!view) return;
+  field.value='';
   if (working) {
-    field.value='';
     notice('진행 중인 작업이 끝난 뒤 파일을 다시 선택해 주세요.');
     return;
   }
-  let kind=field.id==='scene-video-input'?'video':'image';
-  let role='';
-  if(field.id==='voice-input'){kind='audio';role='voice';}
-  if(field.id==='review-input'){kind='video';role='review';}
-  const search=new URLSearchParams({kind,role,name:file.name,scene:current()?.id || ''});
-  field.value='';
-  const message=role ? '파일을 프로젝트에 저장했습니다.' : (kind==='image'?'이미지를':'영상을')+' 장면 후보로 올렸습니다.';
-  notice('파일을 올리는 중입니다.');
-  void mutate(()=>api(route('/upload?'+search),file,true),message);
+  const types={
+    'scene-image-input': ['image',''],
+    'scene-video-input': ['video',''],
+    'voice-input': ['audio','voice'],
+    'review-input': ['video','review']
+  };
+  const [kind,role]=types[field.id]||[];
+  if (!kind) return;
+  const scene=current();
+  const search=new URLSearchParams({kind,role,name:file.name,scene:scene?.id||''});
+  const position=view.project.scenes.indexOf(scene)+1;
+  notice('파일을 올리는 중이에요.');
+  void mutate(async()=>{
+    const result=await api(route('/upload?'+search),file,true);
+    if (!role) selectedVersion=result.uploaded;
+    return result;
+  },role?'파일을 프로젝트에 올렸어요.':position+'번 장면에 새 버전을 올렸어요.');
 });
-$('#compare').addEventListener('close',()=>$('#compare-body').replaceChildren());
+$('#modal').addEventListener('close',()=>$('#modal-body').replaceChildren());
 async function init() {
   try {
     records=await api('projects');
-    const target=records.find(record=>record.id===pid) || workspaceRecords()[0];
+    const target=records.find(record=>record.id===pid)||(!showProjects&&workspaceRecords().at(-1));
     if (target) {
       view=await api('projects/'+encodeURIComponent(target.id));
       setProject(view.project);
     } else {
       pid='';
+      showProjects=true;
       updateLocation();
     }
     draw();
   } catch(error) { notice(error.message,'error'); }
 }
 void init();
+let polling=false;
 setInterval(async()=>{
-  if (!view || working) return;
+  if (!view||showProjects||working||polling) return;
+  polling=true;
   try {
+    const before=view;
     const next=await api(route());
-    if (next.project.id!==pid||working)return;
-    const briefForm=tab==='brief' ? $('[data-form="brief"]') : null;
-    const briefDirty=briefForm && (
-      briefForm.elements.title.value!==view.project.title ||
-      briefForm.elements.brief.value!==view.project.brief ||
-      briefForm.elements.workspace.value!==workspace
-    );
-    const editing=$('#inspector').contains(document.activeElement) ||
-      (briefForm && (briefForm.contains(document.activeElement) || briefDirty));
-    if (editing) {
-      view={...view,gpu:next.gpu,jobs:next.jobs};
-      mast();
-      $('#remote-status').innerHTML=remotePanel();
+    if (view!==before||next.project.id!==pid||working||showProjects) return;
+    const changed=JSON.stringify(next.project)!==JSON.stringify(view.project);
+    const modalOpen=$('#modal').open;
+    const playing=[...document.querySelectorAll('#stage video, #stage audio')].some(item=>!item.paused);
+    const interacting=$('#stage').contains(document.activeElement)&&document.activeElement.matches('input, textarea, select');
+    if (changed&&(dirty||modalOpen||playing||interacting)) {
+      view={...before,rendering:next.rendering,gpu:next.gpu,jobs:next.jobs};
+      drawStatus();
       return;
     }
-    const changed=JSON.stringify(next.project)!==JSON.stringify(view.project);
     view=next;
     if (changed) {
-      records=records.map(record=>record.id===pid
-        ? {id:pid,title:next.project.title,workspace:next.project.workspace,rev:next.project.rev}
-        : record);
+      records=records.map(record=>record.id===pid ? {...record,title:next.project.title,workspace:workspaceOf(next.project.workspace)} : record);
       setProject(next.project);
-      projectSwitch();
+      draw();
+    } else {
+      drawStatus();
+      if (next.rendering!==before.rendering||next.exportCurrent!==before.exportCurrent) drawDelivery();
     }
-    mast();
-    if (changed) {
-      if(tab!=='edit')drawStage();
-      drawInspector();
-    } else $('#remote-status').innerHTML=remotePanel();
-  } catch {}
+  } catch {} finally { polling=false; }
 },4000);

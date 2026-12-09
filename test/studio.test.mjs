@@ -93,4 +93,26 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   const job = await post(endpoint+'/jobs',{scene:state.project.scenes[0].id,kind:'image',prompt:'테스트'});
   assert.equal(job.status,409);
   assert.deepEqual((await (await get(endpoint)).json()).jobs,[]);
+
+  const approve = '/api/projects/'+movedProject.id+'/approve-scenes';
+  const blank = await post(approve,{rev:movedProject.rev});
+  assert.equal(blank.status,400);
+  assert.equal((await (await get('/api/projects/'+movedProject.id)).json()).project.rev,movedProject.rev);
+
+  const fixture = path.join(directory,movedProject.id,'project.json');
+  const filled = JSON.parse(await readFile(fixture,'utf8'));
+  const image = {file:'candidate.png',kind:'image',label:'테스트 후보'};
+  filled.scenes[0].versions = [image];
+  filled.scenes[0].selected = image.file;
+  filled.scenes.push({...filled.scenes[0],id:'scene-two',status:'revise',note:'기존 메모'});
+  await writeFile(fixture,JSON.stringify(filled));
+
+  assert.equal((await post(approve,{rev:movedProject.rev-1})).status,409);
+  const applied = await (await post(approve,{rev:movedProject.rev})).json();
+  assert.equal(applied.project.rev,movedProject.rev+1);
+  assert.deepEqual(applied.project.scenes.map(scene=>scene.status),['approved','approved']);
+  assert.deepEqual(applied.project.scenes.map(scene=>scene.selected),[image.file,image.file]);
+  assert.equal(applied.project.scenes[1].note,'기존 메모');
+  const repeated = await (await post(approve,{rev:applied.project.rev})).json();
+  assert.equal(repeated.project.rev,applied.project.rev);
 });
