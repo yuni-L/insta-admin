@@ -12,10 +12,11 @@ python3 -m venv .venv
 STUDIO_PYTHON="$PWD/.venv/bin/python" node studio.mjs
 ```
 
-[작업실 열기](http://127.0.0.1:8765/)에서 **새 프로젝트**를 만들고, 기획 또는 콘티를 작성하세요. 기존에 같은 포트를 사용하는 작업실이 있으면 `STUDIO_PORT=8766`을 지정할 수 있습니다. CLI에도 같은 포트를 지정하세요.
+[작업실 열기](http://127.0.0.1:8765/)에서 **새 프로젝트**를 만들고, 기획 또는 콘티를 작성하세요. 인스타, 유튜브, 기타작업실 중 하나에서 프로젝트를 만들고, 기획 화면에서 작업실을 옮길 수 있습니다. 작업실 정보가 없는 기존 프로젝트는 인스타 목록에서 열립니다. 기존에 같은 포트를 사용하는 작업실이 있으면 `STUDIO_PORT=8766`을 지정할 수 있습니다. CLI에도 같은 포트를 지정하세요.
 
 ```sh
 node cli.mjs list
+node cli.mjs new "새 영상" youtube
 node cli.mjs show <project-id>
 node cli.mjs storyboard <project-id> /path/to/storyboard.json
 ```

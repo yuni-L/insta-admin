@@ -9,6 +9,12 @@ export const idPattern = /^[a-z0-9-]{1,64}$/;
 export const mediaPattern = /^[\p{L}\p{N}_.-]{1,180}$/u;
 export const projectRoot = path.resolve(process.env.STUDIO_PROJECTS || fileURLToPath(new URL('./projects',import.meta.url)));
 export const fail = (message,status=400) => Object.assign(new Error(message),{status});
+const workspaces = new Set(['instagram','youtube','other']);
+export const workspaceOf = value => workspaces.has(value) ? value : 'instagram';
+export function validateWorkspace(value) {
+  if (!workspaces.has(value)) throw fail('작업실을 확인해 주세요.');
+  return value;
+}
 mkdirSync(projectRoot,{recursive:true,mode:0o700});
 export function folder(id) {
   if (!idPattern.test(id)) throw fail('프로젝트 ID에 문제가 있습니다.');
@@ -49,11 +55,11 @@ export function jobList(id) {
   return readdirSync(directory).filter(name=>/^[a-f0-9-]{36}\.json$/.test(name))
     .map(name=>read(path.join(directory,name))).sort((a,b)=>a.created.localeCompare(b.created));
 }
-export function addProject(id,title,scenes=[]) {
+export function addProject(id,title,scenes=[],workspace='instagram') {
   const directory = folder(id);
   if (existsSync(path.join(directory,'project.json'))) throw fail('이미 존재하는 프로젝트입니다.',409);
   for (const name of ['media','jobs','exports']) mkdirSync(path.join(directory,name),{recursive:true,mode:0o700});
-  return saveProject({ id,title,brief:'',created:now(),scenes,voice:null,review:null });
+  return saveProject({ id,title,workspace,brief:'',created:now(),scenes,voice:null,review:null });
 }
 export function newScene() {
   return { id:uid(),title:'새 장면',text:'',seconds:3,prompt:'',note:'',status:'pending',versions:[],selected:null };

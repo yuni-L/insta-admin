@@ -1227,3 +1227,36 @@ dialog[open] { animation: rise .18s ease-out; }
 }
 
 .connection[hidden] { display: none; }
+
+.workspace-switch {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 4px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+}
+.workspace-switch button {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-2);
+  text-align: left;
+  font: 650 13px/1.35 var(--sans);
+  cursor: pointer;
+}
+.workspace-switch button:hover { background: var(--sheet); }
+.workspace-switch button[aria-current] {
+  border-color: var(--rule);
+  background: var(--sheet);
+  color: var(--accent);
+}
+#production-steps[hidden] { display: none; }
+.brief-panel select[name=workspace] { max-width: 216px; }
+@media (max-width: 760px) {
+  .workspace-switch { grid-template-columns: repeat(3, minmax(0,1fr)); margin-bottom: 8px; }
+  .workspace-switch button { text-align: center; }
+}

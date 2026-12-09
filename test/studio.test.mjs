@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -52,6 +52,7 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   const endpoint = '/api/projects/'+state.project.id;
   assert.equal(state.project.scenes.length,1);
   assert.equal(state.gpu.configured,false);
+  assert.equal(state.project.workspace,'instagram');
 
   const saved = await post(endpoint,{rev:state.project.rev,brief:'기획 메모'});
   assert.equal(saved.status,200);
@@ -64,6 +65,29 @@ test('starts without personal data and saves a project safely', {timeout:12000},
     cwd:new URL('../',import.meta.url), env:{...process.env,STUDIO_PORT:String(port)}
   });
   assert.equal(JSON.parse(cli.stdout).project.brief,'기획 메모');
+
+  const legacy = path.join(directory,'legacy');
+  await mkdir(legacy);
+  await writeFile(path.join(legacy,'project.json'),JSON.stringify({
+    id:'legacy',title:'기존 프로젝트',created:new Date().toISOString(),scenes:[]
+  }));
+  assert.equal((await (await get('/api/projects/legacy')).json()).project.workspace,'instagram');
+
+  const supplied = await post('/api/projects',{title:'유튜브 프로젝트',workspace:'youtube'});
+  assert.equal(supplied.status,201);
+  const youtube = (await supplied.json()).project;
+  assert.equal(youtube.workspace,'youtube');
+  assert.equal((await post('/api/projects',{title:'잘못된 작업실',workspace:'invalid'})).status,400);
+  const moved = await post('/api/projects/'+youtube.id,{rev:youtube.rev,workspace:'other'});
+  assert.equal(moved.status,200);
+  const movedProject = (await moved.json()).project;
+  assert.equal(movedProject.workspace,'other');
+  assert.deepEqual(movedProject.scenes,youtube.scenes);
+  assert.equal((await post('/api/projects/'+youtube.id,{rev:youtube.rev,workspace:'instagram'})).status,409);
+  const listed = await (await get('/api/projects')).json();
+  assert.deepEqual(Object.fromEntries(listed.map(project=>[project.id,project.workspace])),{
+    [state.project.id]:'instagram',legacy:'instagram',[youtube.id]:'other'
+  });
 
   assert.equal((await post('/api/reconnect',{})).status,409);
   const job = await post(endpoint+'/jobs',{scene:state.project.scenes[0].id,kind:'image',prompt:'테스트'});

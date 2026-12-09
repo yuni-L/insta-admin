@@ -16,14 +16,14 @@ try {
   let result;
   if (action==='list') result=await call(base);
   else if (action==='show'&&id) result=await call(resource(id));
-  else if (action==='new'&&id) result=await call(base,{title:id});
+  else if (action==='new'&&id) result=await call(base,{title:id,workspace:scene});
   else if (action==='storyboard'&&id&&scene) result=await call(resource(id,'/storyboard'),input(scene));
   else if (action==='brief'&&id&&scene) result=await call(resource(id),input(scene));
   else if (action==='add'&&id&&scene) result=await call(resource(id,'/scene'),input(scene));
   else if (action==='scene'&&id&&scene&&param) result=await call(resource(id,'/scene/'+encodeURIComponent(scene)),input(param));
   else if (action==='generate'&&id&&scene&&param) result=await call(resource(id,'/jobs'),{...input(param),scene});
   else if (action==='render'&&id) result=await call(resource(id,'/export'),{burn:scene==='--burn'});
-  else throw new Error('사용법: cli.mjs list | show <프로젝트> | new <이름> | storyboard <프로젝트> <JSON> | brief <프로젝트> <JSON> | add <프로젝트> <JSON> | scene <프로젝트> <장면> <JSON> | generate <프로젝트> <장면> <JSON> | render <프로젝트> [--burn]');
+  else throw new Error('사용법: cli.mjs list | show <프로젝트> | new <이름> [instagram|youtube|other] | storyboard <프로젝트> <JSON> | brief <프로젝트> <JSON> | add <프로젝트> <JSON> | scene <프로젝트> <장면> <JSON> | generate <프로젝트> <장면> <JSON> | render <프로젝트> [--burn]');
   process.stdout.write(JSON.stringify(result,null,2)+'\n');
 } catch(error) {
   console.error(error.message);
