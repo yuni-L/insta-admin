@@ -1,6 +1,8 @@
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
 const tabs = {brief:'기획',board:'콘티·장면',edit:'영상·음성',export:'검수·내보내기'};
+const workspaces = {instagram:'인스타',youtube:'유튜브',other:'기타작업실'};
+const workspaceOf = value => Object.hasOwn(workspaces,value) ? value : 'instagram';
 const reviews = {pending:'검수 대기',approved:'승인',revise:'수정 요청'};
 const jobs = {preparing:'제출 대기',uploading:'이미지 전송 중',submitting:'접수 확인 중',queued:'원격 대기',running:'원격 생성 중',receiving:'이 Mac에 저장 중',cleanup:'원격 사본 정리 중',complete:'저장·정리 완료',failed:'실패'};
 let view = null;
@@ -10,6 +12,8 @@ let working = false;
 const url = new URL(location.href);
 let tab = Object.hasOwn(tabs,url.searchParams.get('tab')) ? url.searchParams.get('tab') : 'board';
 let pid = url.searchParams.get('project') || '';
+let workspace = workspaceOf(url.searchParams.get('workspace'));
+const lastProjects = new Map();
 let renderPending = false;
 
 async function api(route,body,raw) {
@@ -45,10 +49,36 @@ function preview(version,attrs='') {
   const fragment = version.start !== undefined ? '#t='+version.start+','+version.end : '';
   return '<video controls playsinline preload="metadata" src="'+media(version.file)+fragment+'" '+attrs+'></video>';
 }
-function setProject(id) {
-  pid=id;
-  url.searchParams.set('project',id);
+function updateLocation() {
+  url.searchParams.set('workspace',workspace);
+  if (pid) url.searchParams.set('project',pid);
+  else url.searchParams.delete('project');
   history.replaceState(null,'',url);
+}
+function setProject(project) {
+  workspace=workspaceOf(project.workspace);
+  pid=project.id;
+  lastProjects.set(workspace,pid);
+  updateLocation();
+}
+const workspaceRecords = () => records.filter(record=>workspaceOf(record.workspace)===workspace);
+function workspaceOptions(selected) {
+  return Object.entries(workspaces).map(([key,label])=>
+    '<option value="'+key+'" '+(selected===key?'selected':'')+'>'+label+'</option>').join('');
+}
+async function openWorkspace(next) {
+  records=await api('projects');
+  const items=records.filter(record=>workspaceOf(record.workspace)===next);
+  const choice=items.find(record=>record.id===lastProjects.get(next)) || items[0];
+  const result=choice ? await api('projects/'+encodeURIComponent(choice.id)) : null;
+  workspace=next;
+  sceneId='';
+  if (!result) {
+    pid='';
+    view=null;
+    updateLocation();
+  }
+  return result;
 }
 function mast() {
   $('#connection').hidden=false;
@@ -60,9 +90,16 @@ function mast() {
   $('#save-status').textContent=remain ? ('원격 정리 대기 '+remain+'개') : '프로젝트 디스크 저장';
 }
 function projectSwitch() {
-  $('#project-switch').innerHTML='<div class="project-list"><select id="project-select" aria-label="프로젝트">'+
-    records.map(record=>'<option value="'+esc(record.id)+'" '+(pid===record.id?'selected':'')+'>'+esc(record.title)+'</option>').join('')+
-    '</select><button class="btn" data-act="new-project">새 프로젝트</button></div>';
+  document.querySelectorAll('[data-workspace]').forEach(button=>{
+    if (button.dataset.workspace===workspace) button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
+  });
+  $('#production-steps').hidden=!view;
+  $('#project-switch').innerHTML=view
+    ? '<div class="project-list"><select id="project-select" aria-label="'+workspaces[workspace]+' 프로젝트">'+
+      workspaceRecords().map(record=>'<option value="'+esc(record.id)+'" '+(pid===record.id?'selected':'')+'>'+esc(record.title)+'</option>').join('')+
+      '</select><button class="btn" data-act="new-project">새 프로젝트</button></div>'
+    : '';
 }
 function videoPanel(title,source,caption,poster) {
   return '<section class="panel media-panel"><h2>'+title+'</h2><div class="media-player '+(source?'has-video':'')+'">'+
@@ -75,10 +112,10 @@ function filePicker(id,label,extensions) {
 }
 function drawStage() {
   const record=view.project;
-  $('#section-label').textContent=tabs[tab];
+  $('#section-label').textContent=workspaces[workspace]+' · '+tabs[tab];
   $('.section-head h1').textContent=record.title;
   $('.section-head .meta').innerHTML='<span>'+record.scenes.length+'장면</span><span>'+Math.round(record.scenes.reduce((sum,scene)=>sum+scene.seconds,0)*10)/10+'초</span><span>9:16 세로</span>';
-  document.querySelectorAll('nav button').forEach(button=>{
+  document.querySelectorAll('#production-steps button').forEach(button=>{
     if (button.dataset.tab===tab) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   });
@@ -86,6 +123,7 @@ function drawStage() {
   if (tab==='brief') {
     stage.innerHTML='<section class="panel media-panel brief-panel"><h2>기획 메모</h2>'+
       '<form data-form="brief"><label class="field">프로젝트 이름<input name="title" required maxlength="100" value="'+esc(record.title)+'"></label>'+
+      '<label class="field">작업실<select name="workspace">'+workspaceOptions(workspace)+'</select></label>'+
       '<label class="field">이 영상이 전할 이야기<textarea name="brief" rows="6" maxlength="12000" placeholder="소재, 핵심 메시지, 콘티에서 살릴 장면을 적어 두세요.">'+esc(record.brief)+'</textarea></label>'+
       '<div class="media-actions"><button class="btn primary" type="submit">기획 저장</button><button class="btn" type="button" data-tab="board">콘티·장면 보기</button></div></form></section>';
     return;
@@ -212,8 +250,18 @@ function drawInspector() {
   $('#inspector').innerHTML=inspector+'<div id="remote-status">'+remotePanel()+'</div>';
 }
 function draw() {
-  mast();
   projectSwitch();
+  if (!view) {
+    $('#section-label').textContent='작업실';
+    $('.section-head h1').textContent=workspaces[workspace];
+    $('.section-head .meta').replaceChildren();
+    $('#save-status').textContent='로컬 프로젝트 저장';
+    $('#connection').hidden=true;
+    $('#inspector').replaceChildren();
+    $('#stage').innerHTML='<section class="panel media-panel"><h2>아직 프로젝트가 없습니다</h2><button class="btn primary" data-act="new-project">새 프로젝트</button></section>';
+    return;
+  }
+  mast();
   drawStage();
   drawInspector();
 }
@@ -223,7 +271,7 @@ async function mutate(fn,text='저장했습니다.') {
   try {
     const result=await fn();
     if (result?.project) {
-      setProject(result.project.id);
+      setProject(result.project);
       view=result;
       records=await api('projects');
     }
@@ -247,10 +295,15 @@ function compare() {
 document.addEventListener('click',event=>{
   const button=event.target.closest('button');
   if(!button)return;
+  const nextWorkspace=button.dataset.workspace;
+  if (nextWorkspace) {
+    if (workspace!==nextWorkspace) void mutate(()=>openWorkspace(nextWorkspace),'');
+    return;
+  }
   if(button.dataset.act==='new-project') {
     const title=prompt('새 영상 프로젝트 이름');
     if(title?.trim()) void mutate(async()=>{
-      const result=await api('projects',{title});
+      const result=await api('projects',{title,workspace});
       sceneId='';tab='brief';url.searchParams.set('tab',tab);return result;
     },'프로젝트를 만들었습니다.');
     return;
@@ -357,17 +410,14 @@ $('#compare').addEventListener('close',()=>$('#compare-body').replaceChildren())
 async function init() {
   try {
     records=await api('projects');
-    if (!records.length) {
-      $('#section-label').textContent='프로젝트';
-      $('.section-head h1').textContent='영상 작업실';
-      $('.section-head .meta').replaceChildren();
-      $('#save-status').textContent='로컬 프로젝트 저장';
-      $('#connection').hidden=true;
-      $('#stage').innerHTML='<section class="panel media-panel"><h2>첫 프로젝트 만들기</h2><p class="description">프로젝트를 만든 다음 영상 기획과 콘티를 작성하세요.</p><button class="btn primary" data-act="new-project">새 프로젝트</button></section>';
-      return;
+    const target=records.find(record=>record.id===pid) || workspaceRecords()[0];
+    if (target) {
+      view=await api('projects/'+encodeURIComponent(target.id));
+      setProject(view.project);
+    } else {
+      pid='';
+      updateLocation();
     }
-    setProject(records.find(record=>record.id===pid)?.id || records[0].id);
-    view=await api(route());
     draw();
   } catch(error) { notice(error.message,'error'); }
 }
@@ -378,7 +428,11 @@ setInterval(async()=>{
     const next=await api(route());
     if (next.project.id!==pid||working)return;
     const briefForm=tab==='brief' ? $('[data-form="brief"]') : null;
-    const briefDirty=briefForm && (briefForm.elements.title.value!==view.project.title || briefForm.elements.brief.value!==view.project.brief);
+    const briefDirty=briefForm && (
+      briefForm.elements.title.value!==view.project.title ||
+      briefForm.elements.brief.value!==view.project.brief ||
+      briefForm.elements.workspace.value!==workspace
+    );
     const editing=$('#inspector').contains(document.activeElement) ||
       (briefForm && (briefForm.contains(document.activeElement) || briefDirty));
     if (editing) {
@@ -389,6 +443,13 @@ setInterval(async()=>{
     }
     const changed=JSON.stringify(next.project)!==JSON.stringify(view.project);
     view=next;
+    if (changed) {
+      records=records.map(record=>record.id===pid
+        ? {id:pid,title:next.project.title,workspace:next.project.workspace,rev:next.project.rev}
+        : record);
+      setProject(next.project);
+      projectSwitch();
+    }
     mast();
     if (changed) {
       if(tab!=='edit')drawStage();

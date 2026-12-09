@@ -14,9 +14,14 @@
 </header>
 <div class="layout">
   <aside class="rail">
+    <nav id="workspace-switch" class="workspace-switch" aria-label="작업실">
+      <button type="button" data-workspace="instagram">인스타</button>
+      <button type="button" data-workspace="youtube">유튜브</button>
+      <button type="button" data-workspace="other">기타작업실</button>
+    </nav>
     <div class="rail-label">프로젝트</div>
     <div id="project-switch"></div>
-    <nav class="steps" aria-label="제작 단계">
+    <nav id="production-steps" class="steps" aria-label="제작 단계">
       <button data-tab="brief">기획</button>
       <button data-tab="board" aria-current="page">콘티·장면</button>
       <button data-tab="edit">영상·음성</button>
