@@ -174,8 +174,8 @@ function player() {
   const review=view.project.review;
   const code=view.production?.code;
   const choices=[
-    ...(code?[{label:'한국어 영상',src:exp(code,'short-ko.mp4')},{label:'영어 영상',src:exp(code,'short-en.mp4')}]:[]),
     ...(review?[{label:'가져온 편집본',src:media(review)}]:[]),
+    ...(code?[{label:'한국어 자막 시안',src:exp(code,'short-ko.mp4')},{label:'영어 자막 시안',src:exp(code,'short-en.mp4')}]:[]),
     ...(latest?[{label:(view.exportCurrent?'최근 영상':'이전 장면으로 만든 영상')+(latest.burn?' · 자막 포함':' · 편집용'),src:exp(latest.code,'timeline.mp4')}]:[])
   ];
   return '<div class="sheet-heading"><h2>영상 미리보기</h2>'+

@@ -56,16 +56,27 @@ async function ready(kind) {
 const removeCode = `
 import json,os,re,sys
 items=json.load(sys.stdin)
-base=os.path.expanduser('~/ComfyUI-Shared')
-for item in items:
-    group,name=item
+home=os.path.realpath(os.path.expanduser('~'))
+known=('ComfyUI-Shared','ComfyUI-Installs/ComfyUI/ComfyUI')
+for group,name in items:
     if group not in ('input','output') or not re.fullmatch(r'ystudio_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:_[0-9]{5}_?)?\\.(?:png|jpg|jpeg|webp|mp4|webm)',name):
         raise ValueError('invalid studio file')
-    folder=os.open(os.path.join(base,group),os.O_RDONLY|os.O_DIRECTORY)
-    try:
-        try: os.unlink(name,dir_fd=folder)
-        except FileNotFoundError: pass
-    finally: os.close(folder)
+    checked=0
+    for base in known:
+        directory=os.path.join(home,base,group)
+        if os.path.realpath(directory)!=directory:
+            raise ValueError('unexpected ComfyUI directory alias')
+        try: folder=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        except FileNotFoundError: continue
+        try:
+            try: os.unlink(name,dir_fd=folder)
+            except FileNotFoundError: pass
+            try: os.stat(name,dir_fd=folder,follow_symlinks=False)
+            except FileNotFoundError: checked+=1
+            else: raise ValueError('studio file still exists')
+        finally: os.close(folder)
+    if not checked:
+        raise ValueError('no supported ComfyUI directory')
 print('ok')
 `;
 const execute = promisify(execFile);
