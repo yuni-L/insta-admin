@@ -73,15 +73,17 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   }));
   assert.equal((await (await get('/api/projects/legacy')).json()).project.workspace,'instagram');
 
-  const supplied = await post('/api/projects',{title:'유튜브 프로젝트',workspace:'youtube'});
+  const supplied = await post('/api/projects',{title:'유튜브 프로젝트',workspace:'youtube',brief:'글로 시작한 이야기'});
   assert.equal(supplied.status,201);
   const youtube = (await supplied.json()).project;
   assert.equal(youtube.workspace,'youtube');
+  assert.equal(youtube.brief,'글로 시작한 이야기');
   assert.equal((await post('/api/projects',{title:'잘못된 작업실',workspace:'invalid'})).status,400);
   const moved = await post('/api/projects/'+youtube.id,{rev:youtube.rev,workspace:'other'});
   assert.equal(moved.status,200);
   const movedProject = (await moved.json()).project;
   assert.equal(movedProject.workspace,'other');
+  assert.equal(movedProject.brief,youtube.brief);
   assert.deepEqual(movedProject.scenes,youtube.scenes);
   assert.equal((await post('/api/projects/'+youtube.id,{rev:youtube.rev,workspace:'instagram'})).status,409);
   const listed = await (await get('/api/projects')).json();

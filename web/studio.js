@@ -224,19 +224,40 @@ function drawDelivery() {
     (view.exports.length>1?'<details><summary>이전 내보내기</summary><ul class="export-list">'+view.exports.slice(0,-1).reverse().map(entry=>
       '<li><span>'+esc(cleanupTime(entry.at))+' · '+(entry.burn?'자막 포함':'편집용')+'</span><a class="btn" href="'+exp(entry.code,'capcut.zip')+'?download">CapCut 묶음 받기</a></li>').join('')+'</ul></details>':'');
 }
-function advanced() {
+function storyFirst() {
+  const record=view.project;
+  return !record.review&&!view.exports.length&&!record.scenes.some(scene=>
+    chosen(scene)||scene.text?.trim()||scene.prompt?.trim());
+}
+function briefFields(record) {
+  return '<label>프로젝트 이름<input name="title" required maxlength="100" value="'+esc(record.title)+'"></label>'+
+    '<label>작업실<select name="workspace">'+workspaceOptions()+'</select></label>';
+}
+function storyStart() {
+  const record=view.project;
+  return '<section class="sheet story-start" id="story-start"><h2>어떤 이야기를 할까요?</h2>'+
+    '<p class="muted">한 줄 메모만 있어도 시작할 수 있어요.</p>'+
+    '<form data-form="brief"><label>이야기<textarea name="brief" rows="5" maxlength="12000" placeholder="떠오르는 장면이나 하고 싶은 말을 적어 주세요.">'+
+    esc(record.brief)+'</textarea></label>'+
+    '<details class="story-settings"><summary>프로젝트 이름 · 작업실</summary><div class="detail-body">'+briefFields(record)+'</div></details>'+
+    '<button type="submit" class="btn primary">이야기 저장</button></form>'+
+    '<div class="story-handoff"><button type="button" class="btn" data-act="copy-story">대화용 문장 복사</button>'+
+    '<p class="hint">이야기를 저장하고 복사한 문장을 Claude나 Codex 대화창에 붙여 넣으면, 같은 프로젝트에서 콘티를 이어갈 수 있어요.</p></div></section>';
+}
+function advanced(starting) {
   const record=view.project;
   return '<details class="sheet" id="production"><summary>영상 설정 · 음성 · CapCut 편집본</summary><div class="detail-body">'+
     '<label class="check-option"><input id="burn" type="checkbox" checked> 만드는 영상에 자막 넣기</label>'+
     (record.voice?'<audio controls preload="metadata" src="'+media(record.voice)+'" aria-label="등록된 음성"></audio>':'')+
     '<div class="actions">'+filePicker('voice-input',record.voice?'음성 바꾸기':'음성 올리기','.mp3,.m4a,.wav,.aac,.flac')+
     filePicker('review-input',record.review?'CapCut 편집본 바꾸기':'CapCut 편집본 가져오기','.mp4,.mov,.webm')+'</div></div></details>'+
-    '<details class="sheet" id="planning"><summary>기획 메모 · 프로젝트 설정</summary><div class="detail-body">'+
-    '<form data-form="brief"><label>프로젝트 이름<input name="title" required maxlength="100" value="'+esc(record.title)+'"></label>'+
-    '<label>작업실<select name="workspace">'+workspaceOptions()+'</select></label>'+
-    '<label>기획 메모<textarea name="brief" rows="6" maxlength="12000">'+esc(record.brief)+'</textarea></label>'+
-    '<button type="submit" class="btn primary">기획 저장</button></form>'+
-    '<div class="actions"><button class="btn" data-act="add-scene">장면 추가</button><button class="btn" data-act="copy-terminal">터미널 명령 복사</button></div></div></details>'+
+    '<details class="sheet" id="planning"><summary>'+(starting?'프로젝트 도구':'이야기 · 프로젝트 설정')+'</summary><div class="detail-body">'+
+    (starting?'':'<form data-form="brief">'+briefFields(record)+
+    '<label>이야기<textarea name="brief" rows="6" maxlength="12000">'+esc(record.brief)+'</textarea></label>'+
+    '<button type="submit" class="btn primary">이야기 저장</button></form>')+
+    '<div class="actions"><button class="btn" data-act="add-scene">장면 추가</button>'+
+    (starting?'':'<button class="btn" data-act="copy-story">대화용 문장 복사</button>')+
+    '<button class="btn" data-act="copy-terminal">터미널 명령 복사</button></div></div></details>'+
     '<details class="sheet" id="remote"><summary>원격 작업 <span id="remote-label"></span></summary><div class="detail-body" id="remote-status"></div></details>';
 }
 function drawStatus() {
@@ -261,12 +282,14 @@ function draw() {
   const oldSource=$('#preview-source')?.value;
   const draft=dirty&&sameProject ? new FormData($('[data-form="brief"]')) : null;
   const record=view.project;
+  const starting=storyFirst();
+  const sceneSections='<div class="scene-column"><section class="sheet" id="scene-list"></section><section class="sheet" id="selection"></section></div>';
   $('#stage').innerHTML='<header id="episode" class="project-head" data-id="'+esc(pid)+'"><button class="text-button back" data-act="projects">← 프로젝트 목록</button>'+
     '<h1>'+esc(record.title)+'</h1></header>'+
-    '<section id="project-status" class="project-status" aria-label="진행 상태"></section>'+
-    '<div class="review-layout"><section class="sheet video-sheet">'+player()+'</section>'+
-    '<div class="scene-column"><section class="sheet" id="scene-list"></section><section class="sheet" id="selection"></section></div></div>'+
-    '<section class="sheet" id="delivery"></section>'+advanced();
+    '<section id="project-status" class="project-status" aria-label="진행 상태" '+(starting?'hidden':'')+'></section>'+
+    (starting ? storyStart()+'<details class="sheet" id="manual-scenes"><summary>직접 장면 쓰기 · 원본 올리기</summary><div class="detail-body">'+sceneSections+'</div></details>'
+      : '<div class="review-layout"><section class="sheet video-sheet">'+player()+'</section>'+sceneSections+'</div>')+
+    '<section class="sheet" id="delivery" '+(starting?'hidden':'')+'></section>'+advanced(starting);
   drawSceneList();
   drawSelection();
   drawDelivery();
@@ -283,13 +306,33 @@ function draw() {
     }
   }
   if (initialSection) {
-    const section=document.getElementById(initialSection);
+    const section=document.getElementById(starting&&initialSection==='planning'?'story-start':initialSection);
     if (section?.matches('details')) section.open=true;
     if (section) requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
     initialSection=null;
   }
 }
 
+const newStoryDraft=()=>Boolean($('[data-form="new-project"] textarea')?.value.trim());
+function leaveStory(hasDraft=dirty) {
+  return !hasDraft||window.confirm('아직 저장하지 않은 이야기가 있어요. 저장하지 않고 이동할까요?');
+}
+async function copyStory() {
+  if (dirty) {
+    notice('지금 쓴 이야기를 먼저 저장해 주세요.');
+    $('[data-form="brief"] textarea')?.focus();
+    return;
+  }
+  const message='작업실 프로젝트 '+view.project.id+'의 저장된 이야기를 읽고, 나와 대화하면서 콘티를 만들어 줘. 정한 콘티는 같은 프로젝트에 저장해 줘.';
+  try {
+    await navigator.clipboard.writeText(message);
+    notice('대화용 문장을 복사했어요. Claude나 Codex 대화창에 붙여 넣어 주세요.');
+  } catch {
+    showModal('대화용 문장','<p class="hint">아래 문장을 복사해 Claude나 Codex 대화창에 붙여 넣어 주세요.</p>'+
+      '<textarea rows="4" readonly autofocus aria-label="대화용 문장">'+esc(message)+'</textarea>');
+    $('#modal textarea').select();
+  }
+}
 async function openProject(id) {
   const next=await api('projects/'+encodeURIComponent(id));
   showProjects=false;
@@ -395,17 +438,19 @@ document.addEventListener('click',event=>{
   const button=event.target.closest('button');
   if (!button) return;
   const data=button.dataset;
-  if (data.act==='close') { $('#modal').close(); return; }
+  if (data.act==='close') { if (leaveStory(newStoryDraft())) $('#modal').close(); return; }
   if (working) return;
   if (data.workspace) {
-    if (data.workspace!==workspace||!showProjects) void mutate(()=>switchWorkspace(data.workspace),'');
+    if ((data.workspace!==workspace||!showProjects)&&leaveStory()) void mutate(()=>switchWorkspace(data.workspace),'');
     return;
   }
   if (data.project) {
-    void mutate(()=>openProject(data.project),'');
+    if (leaveStory()) void mutate(()=>openProject(data.project),'');
     return;
   }
   if (data.act==='projects') {
+    if (!leaveStory()) return;
+    dirty=false;
     void mutate(async()=>{
       showProjects=true;
       updateLocation();
@@ -414,7 +459,8 @@ document.addEventListener('click',event=>{
   }
   if (data.act==='new-project') {
     showModal('새 프로젝트','<form data-form="new-project"><label>프로젝트 이름<input name="title" required maxlength="100" autofocus></label>'+
-      '<label>작업실<select name="workspace">'+workspaceOptions()+'</select></label><button type="submit" class="btn primary">프로젝트 만들기</button></form>');
+      '<label>작업실<select name="workspace">'+workspaceOptions()+'</select></label>'+
+      '<label>이야기 (선택)<textarea name="brief" rows="3" maxlength="12000" placeholder="떠오르는 장면이나 한 줄 메모"></textarea></label><button type="submit" class="btn primary">프로젝트 만들기</button></form>');
     return;
   }
   if (!view||showProjects) return;
@@ -455,6 +501,7 @@ document.addEventListener('click',event=>{
       $('#remote').open=true;
       $('#remote').scrollIntoView({block:'start'});
       break;
+    case 'copy-story': void copyStory(); break;
     case 'copy-terminal':
       void navigator.clipboard.writeText('node cli.mjs show '+view.project.id).then(
         ()=>notice('터미널 명령을 복사했어요.'),()=>notice('이 브라우저에서 복사할 수 없어요.','error'));
@@ -481,6 +528,7 @@ document.addEventListener('submit',event=>{
   event.preventDefault();
   const body=Object.fromEntries(new FormData(form));
   if (key==='new-project') {
+    if (!leaveStory()) return;
     void mutate(async()=>{
       const result=await api('projects',body);
       showProjects=false;
@@ -497,7 +545,7 @@ document.addEventListener('submit',event=>{
       const result=await api(route(),{...body,rev});
       dirty=false;
       return result;
-    },'기획을 저장했어요.');
+    },'이야기를 저장했어요.');
   }
   if (key==='scene') void sceneChange({...body,seconds:Number(body.seconds)},'장면을 저장했어요.',true);
   if (key==='request') void sceneChange({note:body.note,status:'revise'},'수정 요청을 저장했어요. 대화에서 이어갈 수 있어요.',true);
@@ -518,7 +566,7 @@ document.addEventListener('input',event=>{
 document.addEventListener('change',event=>{
   const field=event.target;
   if (field.id==='project-select') {
-    if (working) { field.value=pid; return; }
+    if (working||!leaveStory()) { field.value=pid; return; }
     void mutate(()=>openProject(field.value),'');
     return;
   }
@@ -557,7 +605,16 @@ document.addEventListener('change',event=>{
     return result;
   },role?'파일을 프로젝트에 올렸어요.':position+'번 장면에 새 버전을 올렸어요.');
 });
+$('#modal').addEventListener('cancel',event=>{
+  if (!leaveStory(newStoryDraft())) event.preventDefault();
+});
 $('#modal').addEventListener('close',()=>$('#modal-body').replaceChildren());
+window.addEventListener('beforeunload',event=>{
+  if (dirty||newStoryDraft()) {
+    event.preventDefault();
+    event.returnValue='';
+  }
+});
 async function init() {
   try {
     records=await api('projects');
