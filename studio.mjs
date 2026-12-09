@@ -79,6 +79,21 @@ function sendFile(req,res,file,download=false) {
     createReadStream(file).pipe(res);
   }
 }
+function timelineInputs(record) {
+  return record.scenes.map(scene=>{
+    const chosen=scene.versions.find(version=>version.file===scene.selected) || scene.versions[0];
+    return chosen ? {file:chosen.file,text:scene.text,seconds:scene.seconds,kind:chosen.kind} : null;
+  });
+}
+function exportMatches(record,entry) {
+  if (!entry || !/^[a-f0-9]{8}$/.test(entry.code)) return false;
+  try {
+    const manifest=JSON.parse(readFileSync(path.join(folder(record.id),'exports',entry.code,'manifest.json'),'utf8'));
+    const inputs=timelineInputs(record);
+    return (manifest.voice||null)===(record.voice||null) && inputs.length===manifest.scenes.length &&
+      inputs.every((scene,index)=>scene && Object.entries(scene).every(([name,value])=>value===manifest.scenes[index][name]));
+  } catch { return false; }
+}
 function jobStatus(record) {
   const jobs = jobList(record.id);
   const scenes = record.scenes.map(scene=>{
@@ -86,8 +101,10 @@ function jobStatus(record) {
       .flatMap(job=>(job.outputs || []).map(output=>({file:output.local,kind:job.kind,label:job.kind==='image'?'ComfyUI 생성 이미지':'ComfyUI 생성 영상'})));
     return {...scene,versions:[...scene.versions,...generated]};
   });
-  return {project:{...record,scenes,workspace:workspaceOf(record.workspace)}, jobs:jobs.map(({prompt,seed,...job})=>job),gpu,
-    exports: record.exports || []};
+  const project={...record,scenes,workspace:workspaceOf(record.workspace)};
+  const exports=record.exports || [];
+  return {project,jobs:jobs.map(({prompt,seed,...job})=>job),gpu,exports,
+    exportCurrent:exportMatches(project,exports.at(-1)),rendering:renderLocks.has(record.id)};
 }
 function checkRev(record,body) {
   if (body.rev !== undefined && record.rev !== body.rev) throw fail('다른 창이나 터미널에서 먼저 저장했습니다. 새로고침 후 다시 적용해 주세요.',409);
@@ -147,7 +164,7 @@ async function upload(req,id,url) {
       scene.selected ||= name;
       scene.status = 'pending';
     }
-    return jobStatus(saveProject(latest));
+    return {...jobStatus(saveProject(latest)),uploaded:name};
   } catch (error) {
     rmSync(temp,{force:true});
     throw error;
@@ -160,11 +177,9 @@ function srtTime(seconds) {
 async function createExport(id,burn) {
   if (renderLocks.has(id)) throw fail('이미 이 프로젝트를 렌더링하고 있습니다.',409);
   const record = jobStatus(project(id)).project;
-  const scenes = record.scenes.map(scene=>{
-    const media = scene.versions.find(version=>version.file===scene.selected) || scene.versions[0];
-    if (!media || !existsSync(asset(id,media.file))) throw fail(scene.title + ' 장면에 이미지나 영상을 먼저 넣어 주세요.');
-    return { file:media.file,text:scene.text,seconds:scene.seconds,kind:media.kind };
-  });
+  const scenes=timelineInputs(record);
+  const missing=scenes.findIndex(scene=>!scene || !existsSync(asset(id,scene.file)));
+  if (missing>=0) throw fail(record.scenes[missing].title+' 장면에 이미지나 영상을 먼저 넣어 주세요.');
   if (!scenes.length) throw fail('콘티에 장면을 추가해 주세요.');
   renderLocks.add(id);
   const code = uid().slice(0,8);
@@ -190,7 +205,7 @@ async function createExport(id,burn) {
     await command('/usr/bin/zip',['-q','-r',path.join(directory,'capcut.zip'),'.','-x','capcut.zip','manifest.json'],{timeout:120000,cwd:directory});
     const latest = project(id);
     latest.exports = [...(latest.exports || []),{code,at:now(),burn,seconds:elapsed}];
-    return jobStatus(saveProject(latest));
+    return {...jobStatus(saveProject(latest)),rendering:false};
   } finally {
     renderLocks.delete(id);
   }
@@ -216,7 +231,14 @@ async function dispatch(req,res) {
     return send(res,{gpu});
   }
   if (id!=='projects') throw fail('요청을 찾을 수 없습니다.',404);
-  if (!view && req.method==='GET') return send(res,list().map(({id,title,rev,workspace})=>({id,title,rev,workspace:workspaceOf(workspace)})));
+  if (!view && req.method==='GET') return send(res,list().map(record=>{
+    const {id,title,rev,workspace,scenes,review}=record;
+    const pending=jobList(id).filter(busyJob);
+    return {id,title,rev,workspace:workspaceOf(workspace),sceneCount:scenes.length,
+      approved:scenes.filter(scene=>scene.status==='approved').length,
+      pending:pending.length,cleanup:pending.filter(job=>job.status==='cleanup').length,
+      videoReady:Boolean(review || record.exports?.length)};
+  }));
   if (!view && req.method==='POST') {
     const {title,workspace='instagram'} = await readJSON(req);
     return send(res,jobStatus(addProject(uid(),short(title,100).trim() || '새 프로젝트',[newScene()],validateWorkspace(workspace))),201);
@@ -261,6 +283,17 @@ async function dispatch(req,res) {
     record.scenes = [...edits,...record.scenes.filter(scene=>!ids.has(scene.id) && (scene.versions.length || scene.text || scene.prompt || scene.title!=='새 장면' || queuedScenes.has(scene.id)))];
     if ('brief' in body) record.brief = short(body.brief,12000);
     return send(res,jobStatus(saveProject(record)));
+  }
+  if (item==='approve-scenes') {
+    if (!Number.isInteger(body.rev)) throw fail('프로젝트를 새로고침한 뒤 다시 승인해 주세요.',409);
+    checkRev(record,body);
+    const scenes=jobStatus(record).project.scenes;
+    if (!scenes.length || scenes.some(scene=>!scene.versions.length)) throw fail('모든 장면에 확인할 이미지나 영상을 넣어 주세요.');
+    if (record.scenes.some(scene=>scene.status!=='approved')) {
+      for (const scene of record.scenes) scene.status='approved';
+      saveProject(record);
+    }
+    return send(res,jobStatus(record));
   }
   if (item==='scene' && filename) return send(res,patchScene(view,filename,body));
   if (item==='scene') {
