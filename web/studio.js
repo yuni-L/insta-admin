@@ -126,7 +126,8 @@ function cardStatus(record) {
 }
 function drawProjectList() {
   const items=workspaceRecords().slice().reverse();
-  $('#stage').innerHTML='<header class="project-head"><h1>'+workspaces[workspace]+' 프로젝트</h1></header>'+
+  $('#stage').innerHTML='<header class="project-head"><h1>'+workspaces[workspace]+' 프로젝트</h1>'+
+    '<button class="text-button" data-act="trash-list">휴지통</button></header>'+
     (items.length ? '<div class="project-cards">'+items.map(record=>
       '<button class="project-card" data-project="'+esc(record.id)+'"><strong>'+esc(record.title)+'</strong><span>'+cardStatus(record)+'</span></button>').join('')+'</div>' :
       '<section class="sheet empty"><h2>아직 프로젝트가 없어요</h2><p>대화에서 기획을 시작하거나 새 프로젝트를 만들어 주세요.</p>'+
@@ -254,59 +255,96 @@ function drawDelivery() {
     (view.exports.length>1?'<details><summary>이전 내보내기</summary><ul class="export-list">'+view.exports.slice(0,-1).reverse().map(entry=>
       '<li><span>'+esc(cleanupTime(entry.at))+' · '+(entry.burn?'자막 포함':'편집용')+'</span><a class="btn" href="'+exp(entry.code,'capcut.zip')+'?download">CapCut 묶음 받기</a></li>').join('')+'</ul></details>':'');
 }
+function postFields(record) {
+  const video=workspaceOf(record.workspace)==='youtube';
+  return video ? {title:record.youtubePost?.title??'',caption:record.youtubePost?.description??''} :
+    {title:'',caption:record.caption??''};
+}
+const samePost=(left,right)=>left.title===right.title&&left.caption===right.caption;
+const postLength=text=>[...text].length;
+const hasAngleBracket=text=>/[<>]/u.test(text);
 function drawCaption() {
   const section=$('#post-caption');
   if (!section) return;
-  section.innerHTML='<h2 id="post-caption-title">게시 글 (캡션)</h2>'+
-    '<form data-form="caption"><textarea name="caption" rows="8" aria-labelledby="post-caption-title" aria-describedby="caption-count"></textarea>'+
+  const video=workspace==='youtube';
+  section.innerHTML='<h2 id="post-caption-title">'+(video?'유튜브 게시 글':'게시 글 (캡션)')+'</h2>'+
+    '<form data-form="caption">'+
+    (video?'<label>제목<input name="title" aria-describedby="post-title-count"></label>'+
+      '<div class="actions"><button type="button" class="btn" data-act="copy-caption" data-post-field="title">제목 복사</button>'+
+      '<span class="hint caption-count" id="post-title-count"></span></div><label for="post-text">설명</label>':'')+
+    '<textarea id="post-text" name="caption" rows="8" '+(video?'':'aria-labelledby="post-caption-title" ')+'aria-describedby="caption-count'+(video?' hashtag-count':'')+'"></textarea>'+
+    (video?'<p class="hint" id="hashtag-count"></p>':'')+
     '<div class="actions"><button type="submit" class="btn primary">게시 글 저장</button>'+
-    '<button type="button" class="btn" data-act="copy-caption">복사</button><span id="caption-count" class="hint caption-count"></span></div>'+
+    '<button type="button" class="btn" data-act="copy-caption">'+(video?'설명 복사':'복사')+'</button>'+
+    '<span id="caption-count" class="hint caption-count"></span></div>'+
     '<p class="hint caption-feedback" role="status"></p></form>';
-  section.querySelector('textarea').value=captionDraft?.text??view.project.caption??'';
+  const fields=captionDraft?.fields??postFields(view.project);
+  section.querySelector('textarea').value=fields.caption;
+  if (video) section.querySelector('[name="title"]').value=fields.title;
   updateCaptionCount();
 }
 function updateCaptionCount() {
   const section=$('#post-caption');
-  const count=[...(captionDraft?.text??view.project.caption??'')].length;
-  const invalid=count>captionLimit;
+  const video=workspace==='youtube';
+  const {title,caption}=captionDraft?.fields??postFields(view.project);
+  const descriptionsLimit=video?5000:captionLimit;
+  const count=postLength(caption);
+  const angle=video&&hasAngleBracket(caption);
+  const invalid=count>descriptionsLimit||angle;
   const counter=$('#caption-count');
-  counter.textContent=count.toLocaleString('ko-KR')+' / '+captionLimit.toLocaleString('ko-KR')+'자'+(invalid?' · 글자 수 초과':'');
+  counter.textContent=count.toLocaleString('ko-KR')+' / '+descriptionsLimit.toLocaleString('ko-KR')+'자'+
+    (angle?' · 꺾쇠 사용 불가':count>descriptionsLimit?' · 글자 수 초과':'');
   counter.classList.toggle('over',invalid);
-  const textarea=section.querySelector('textarea');
-  textarea.setAttribute('aria-invalid',String(invalid));
-  section.querySelector('[type="submit"]').disabled=invalid||!captionDraft;
-  section.querySelector('[data-act="copy-caption"]').disabled=invalid||!count;
+  section.querySelector('textarea').setAttribute('aria-invalid',String(invalid));
+  section.querySelector('[data-act="copy-caption"]:not([data-post-field])').disabled=invalid||!count;
+  let titleInvalid=false;
+  if (video) {
+    const titleLength=postLength(title);
+    const titleAngle=hasAngleBracket(title);
+    titleInvalid=titleLength>100||titleAngle;
+    const titleCount=$('#post-title-count');
+    titleCount.textContent=titleLength+' / 100자'+(titleAngle?' · 꺾쇠 사용 불가':titleLength>100?' · 글자 수 초과':'');
+    titleCount.classList.toggle('over',titleInvalid);
+    section.querySelector('[name="title"]').setAttribute('aria-invalid',String(titleInvalid));
+    section.querySelector('[data-post-field="title"]').disabled=titleInvalid||!titleLength;
+    const tags=(caption.match(/(?:^|\s)#[\p{L}\p{N}_]+/gu)||[]).length;
+    $('#hashtag-count').textContent='설명에 해시태그 '+tags+'개 · 이 작업실에서는 관련 태그 10개를 기준으로 써요.';
+  }
+  section.querySelector('[type="submit"]').disabled=invalid||titleInvalid||!captionDraft;
 }
-async function copyCaption() {
-  const text=captionDraft?.text??view.project.caption??'';
+async function copyCaption(field='caption') {
+  const text=(captionDraft?.fields??postFields(view.project))[field];
   const feedback=$('.caption-feedback');
   try {
     await navigator.clipboard.writeText(text);
-    if (feedback.isConnected) feedback.textContent='게시 글을 복사했어요.';
+    if (feedback.isConnected) feedback.textContent=(field==='title'?'제목을':'게시 글을')+' 복사했어요.';
   } catch {
     if (!feedback.isConnected) return;
-    showModal('게시 글 복사','<p class="hint">아래의 게시 글을 선택해 복사해 주세요.</p>'+
-      '<textarea rows="8" readonly aria-label="게시 글"></textarea>');
-    const field=$('#modal textarea');
-    field.value=text;
-    field.focus();
-    field.select();
+    showModal(field==='title'?'제목 복사':'게시 글 복사','<p class="hint">아래 텍스트를 복사해 주세요.</p>'+
+      '<textarea rows="8" readonly aria-label="복사할 텍스트"></textarea>');
+    const input=$('#modal textarea');
+    input.value=text;
+    input.focus();
+    input.select();
   }
 }
-function saveCaption() {
+function saveCaption(form) {
   const draft=captionDraft;
-  if (!draft||[...draft.text].length>captionLimit) return;
+  if (!draft||form.querySelector('[type="submit"]').disabled) return;
+  const video=workspace==='youtube';
   void mutate(async()=>{
     const latest=await api(route());
-    if (latest.project.caption!==draft.base&&latest.project.caption!==draft.text) {
+    const current=postFields(latest.project);
+    if (!samePost(current,draft.base)&&!samePost(current,draft.fields)) {
       const message='다른 창에서 게시 글을 먼저 바꿨어요. 입력한 글은 이 화면에 남아 있어요.';
       $('.caption-feedback').textContent=message;
       throw Error(message);
     }
-    const result=latest.project.caption===draft.text ? latest :
-      await api(route(),{caption:draft.text,rev:latest.project.rev});
+    const {title,caption}=draft.fields;
+    const updated=video?{youtubePost:{title,description:caption}}:{caption};
+    const result=samePost(current,draft.fields)?latest:await api(route(),{...updated,rev:latest.project.rev});
     if (captionDraft===draft) captionDraft=null;
-    else if (captionDraft) captionDraft={...captionDraft,base:result.project.caption};
+    else if (captionDraft) captionDraft={...captionDraft,base:postFields(result.project)};
     return result;
   },'게시 글을 저장했어요.').then(()=>{
     if (!captionDraft&&$('.caption-feedback')) $('.caption-feedback').textContent='게시 글을 저장했어요.';
@@ -372,13 +410,15 @@ function draw() {
   const record=view.project;
   const starting=storyFirst();
   const sceneSections='<div class="scene-column"><section class="sheet" id="scene-list"></section><section class="sheet" id="selection"></section></div>';
-  $('#stage').innerHTML='<header id="episode" class="project-head" data-id="'+esc(pid)+'"><button class="text-button back" data-act="projects">← 프로젝트 목록</button>'+
+  $('#stage').innerHTML='<header id="episode" class="project-head" data-id="'+esc(pid)+'"><div class="project-head-actions">'+
+    '<button class="text-button back" data-act="projects">← 프로젝트 목록</button>'+
+    '<button class="text-button danger" data-act="trash-project">프로젝트 삭제</button></div>'+
     '<h1>'+esc(record.title)+'</h1></header>'+
     '<section id="project-status" class="project-status" aria-label="진행 상태" '+(starting?'hidden':'')+'></section>'+
     (starting ? storyStart()+'<details class="sheet" id="manual-scenes"><summary>직접 장면 쓰기 · 원본 올리기</summary><div class="detail-body">'+sceneSections+'</div></details>'
       : '<div class="review-layout"><section class="sheet video-sheet">'+player()+'</section>'+sceneSections+'</div>')+
     '<section class="sheet" id="delivery" '+(starting?'hidden':'')+'></section>'+
-    (workspace==='instagram'?'<section class="sheet" id="post-caption" aria-labelledby="post-caption-title"></section>':'')+advanced(starting);
+    (workspace!=='other'?'<section class="sheet" id="post-caption" aria-labelledby="post-caption-title"></section>':'')+advanced(starting);
   drawSceneList();
   drawSelection();
   drawDelivery();
@@ -407,6 +447,16 @@ const newStoryDraft=()=>Boolean($('[data-form="new-project"] textarea')?.value.t
 function leaveStory(hasDraft=dirty||Boolean(captionDraft)) {
   const message=captionDraft?'아직 저장하지 않은 게시 글이 있어요.':'아직 저장하지 않은 이야기가 있어요.';
   return !hasDraft||window.confirm(message+' 저장하지 않고 이동할까요?');
+}
+async function showTrash() {
+  const currentWorkspace=workspace;
+  try {
+    const archived=(await api('trash')).filter(record=>record.workspace===currentWorkspace);
+    if (!showProjects||workspace!==currentWorkspace) return;
+    showModal('휴지통',archived.length?'<ul class="export-list">'+archived.map(record=>
+      '<li><span>'+esc(record.title)+'</span><button class="btn" data-restore="'+esc(record.id)+'" data-rev="'+esc(record.rev)+'">복원</button></li>').join('')+'</ul>':
+      '<p>이 작업실의 휴지통은 비어 있어요.</p>');
+  } catch(error) { notice(error.message,'error'); }
 }
 async function copyStory() {
   if (dirty) {
@@ -557,6 +607,13 @@ document.addEventListener('click',event=>{
       '<label>이야기 (선택)<textarea name="brief" rows="3" maxlength="12000" placeholder="떠오르는 장면이나 한 줄 메모"></textarea></label><button type="submit" class="btn primary">프로젝트 만들기</button></form>');
     return;
   }
+  if (data.act==='trash-list') { void showTrash(); return; }
+  if (data.restore) {
+    void mutate(async()=>{
+      await api('projects/'+encodeURIComponent(data.restore)+'/restore',{rev:Number(data.rev)});
+    },'프로젝트를 복원했어요.',{closeModal:true});
+    return;
+  }
   if (!view||showProjects) return;
   if (data.scene) {
     sceneId=data.scene;
@@ -596,7 +653,11 @@ document.addEventListener('click',event=>{
       $('#remote').scrollIntoView({block:'start'});
       break;
     case 'copy-story': void copyStory(); break;
-    case 'copy-caption': void copyCaption(); break;
+    case 'copy-caption': void copyCaption(data.postField); break;
+    case 'trash-project':
+      showModal('프로젝트 삭제','<p><strong>'+esc(view.project.title)+'</strong> 프로젝트를 휴지통으로 옮길까요? 프로젝트 목록에서 복원할 수 있어요.</p>'+
+        '<form data-form="trash-project"><button type="submit" class="btn danger">휴지통으로 옮기기</button></form>');
+      break;
     case 'copy-terminal':
       void navigator.clipboard.writeText('node cli.mjs show '+view.project.id).then(
         ()=>notice('터미널 명령을 복사했어요.'),()=>notice('이 브라우저에서 복사할 수 없어요.','error'));
@@ -640,7 +701,20 @@ document.addEventListener('submit',event=>{
     return;
   }
   const rev=view.project.rev;
-  if (key==='caption') saveCaption();
+  if (key==='trash-project') {
+    void mutate(async()=>{
+      await api(route('/trash'),{rev});
+      view=null;
+      pid='';
+      sceneId='';
+      selectedVersion='';
+      dirty=false;
+      captionDraft=null;
+      showProjects=true;
+      updateLocation();
+    },'프로젝트를 휴지통에 옮겼어요.',{closeModal:true});
+  }
+  if (key==='caption') saveCaption(form);
   if (key==='brief') {
     void mutate(async()=>{
       const result=await api(route(),{...body,rev});
@@ -666,10 +740,12 @@ document.addEventListener('submit',event=>{
 });
 document.addEventListener('input',event=>{
   if (event.target.closest('[data-form="brief"]')) dirty=true;
-  if (event.target.matches('[data-form="caption"] textarea')) {
-    const text=event.target.value;
-    const base=captionDraft?.base??view.project.caption??'';
-    captionDraft=text===base.replace(/\r\n?/g,'\n')?null:{text,base};
+  const post=event.target.closest('[data-form="caption"]');
+  if (post) {
+    const base=captionDraft?.base??postFields(view.project);
+    const input=post.elements.caption.value;
+    const fields={caption:input===base.caption.replace(/\r\n?/g,'\n')?base.caption:input,title:post.elements.title?.value??''};
+    captionDraft=samePost(fields,base)?null:{fields,base};
     $('.caption-feedback').textContent='';
     updateCaptionCount();
   }

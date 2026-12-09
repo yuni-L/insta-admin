@@ -44,6 +44,9 @@ button:disabled { cursor: default; opacity: .53; }
 #main { padding-block: 24px 65px; }
 #stage { display: grid; gap: 16px; min-width: 0; }
 .project-head { display: grid; justify-items: start; gap: 9px; margin-block: 2px 4px; }
+.project-head-actions { display: flex; justify-content: space-between; gap: 12px; width: 100%; }
+.text-button.danger, .btn.danger { color: var(--red); }
+.btn.danger { background: var(--red-soft); }
 .btn {
   display: inline-flex;
   min-height: 40px;
