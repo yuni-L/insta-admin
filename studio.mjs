@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addProject, asset, atomic, fail, folder, idPattern, jobList, list, mediaPattern, newScene, now, project, saveProject, sceneOf, uid } from './store.mjs';
+import { addProject, asset, atomic, fail, folder, idPattern, jobList, list, mediaPattern, newScene, now, project, saveProject, sceneOf, uid, validateWorkspace, workspaceOf } from './store.mjs';
 import { advance,busyJob,command,connection,status } from './remote.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -86,7 +86,7 @@ function jobStatus(record) {
       .flatMap(job=>(job.outputs || []).map(output=>({file:output.local,kind:job.kind,label:job.kind==='image'?'ComfyUI 생성 이미지':'ComfyUI 생성 영상'})));
     return {...scene,versions:[...scene.versions,...generated]};
   });
-  return {project:{...record,scenes}, jobs:jobs.map(({prompt,seed,...job})=>job),gpu,
+  return {project:{...record,scenes,workspace:workspaceOf(record.workspace)}, jobs:jobs.map(({prompt,seed,...job})=>job),gpu,
     exports: record.exports || []};
 }
 function checkRev(record,body) {
@@ -216,10 +216,10 @@ async function dispatch(req,res) {
     return send(res,{gpu});
   }
   if (id!=='projects') throw fail('요청을 찾을 수 없습니다.',404);
-  if (!view && req.method==='GET') return send(res,list().map(({id,title,rev})=>({id,title,rev})));
+  if (!view && req.method==='GET') return send(res,list().map(({id,title,rev,workspace})=>({id,title,rev,workspace:workspaceOf(workspace)})));
   if (!view && req.method==='POST') {
-    const {title} = await readJSON(req);
-    return send(res,jobStatus(addProject(uid(),short(title,100).trim() || '새 프로젝트',[newScene()])),201);
+    const {title,workspace='instagram'} = await readJSON(req);
+    return send(res,jobStatus(addProject(uid(),short(title,100).trim() || '새 프로젝트',[newScene()],validateWorkspace(workspace))),201);
   }
   if (!idPattern.test(view)) throw fail('프로젝트 ID를 확인해 주세요.');
   if (!item && req.method==='GET') return send(res,jobStatus(project(view)));
@@ -229,6 +229,7 @@ async function dispatch(req,res) {
     checkRev(record,body);
     if ('title' in body) record.title = short(body.title,100).trim() || record.title;
     if ('brief' in body) record.brief = short(body.brief,12000);
+    if ('workspace' in body) record.workspace = validateWorkspace(body.workspace);
     return send(res,jobStatus(saveProject(record)));
   }
   if (req.method!=='POST') throw fail('요청을 찾을 수 없습니다.',404);
