@@ -55,11 +55,11 @@ export function jobList(id) {
   return readdirSync(directory).filter(name=>/^[a-f0-9-]{36}\.json$/.test(name))
     .map(name=>read(path.join(directory,name))).sort((a,b)=>a.created.localeCompare(b.created));
 }
-export function addProject(id,title,scenes=[],workspace='instagram') {
+export function addProject(id,title,scenes=[],workspace='instagram',brief='') {
   const directory = folder(id);
   if (existsSync(path.join(directory,'project.json'))) throw fail('이미 존재하는 프로젝트입니다.',409);
   for (const name of ['media','jobs','exports']) mkdirSync(path.join(directory,name),{recursive:true,mode:0o700});
-  return saveProject({ id,title,workspace,brief:'',created:now(),scenes,voice:null,review:null });
+  return saveProject({ id,title,workspace,brief,created:now(),scenes,voice:null,review:null });
 }
 export function newScene() {
   return { id:uid(),title:'새 장면',text:'',seconds:3,prompt:'',note:'',status:'pending',versions:[],selected:null };

@@ -240,8 +240,8 @@ async function dispatch(req,res) {
       videoReady:Boolean(review || record.exports?.length)};
   }));
   if (!view && req.method==='POST') {
-    const {title,workspace='instagram'} = await readJSON(req);
-    return send(res,jobStatus(addProject(uid(),short(title,100).trim() || '새 프로젝트',[newScene()],validateWorkspace(workspace))),201);
+    const {title,workspace='instagram',brief=''} = await readJSON(req);
+    return send(res,jobStatus(addProject(uid(),short(title,100).trim() || '새 프로젝트',[newScene()],validateWorkspace(workspace),short(brief,12000))),201);
   }
   if (!idPattern.test(view)) throw fail('프로젝트 ID를 확인해 주세요.');
   if (!item && req.method==='GET') return send(res,jobStatus(project(view)));
