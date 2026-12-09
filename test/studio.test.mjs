@@ -151,8 +151,20 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   assert.equal((await post(videoEndpoint,{youtubePost:{...youtubePost,description:'x'.repeat(5001)},rev:videoProject.rev})).status,400);
   const youtubeFile=path.join(directory,'youtube-post.json');
   await writeFile(youtubeFile,JSON.stringify(youtubePost));
-  const videoPost=JSON.parse((await run(process.execPath,['cli.mjs','youtube-post',videoProject.id,youtubeFile],cliOptions)).stdout).project;
+  const koreanPost=JSON.parse((await run(process.execPath,['cli.mjs','youtube-post',videoProject.id,youtubeFile],cliOptions)).stdout).project;
+  assert.deepEqual(koreanPost.youtubePost,youtubePost);
+  assert.deepEqual(koreanPost.youtubePostEn,{title:'',description:''});
+  const youtubePostEn={title:'English title 📖',description:'English description\n\n#Story #Shorts\n'};
+  assert.equal((await post(videoEndpoint,{youtubePostEn})).status,409);
+  assert.equal((await post(videoEndpoint,{youtubePostEn,rev:videoProject.rev})).status,409);
+  assert.equal((await post(endpoint,{youtubePostEn,rev:afterCaption.rev})).status,400);
+  assert.equal((await post(videoEndpoint,{youtubePostEn:{...youtubePostEn,title:'x'.repeat(101)},rev:koreanPost.rev})).status,400);
+  assert.equal((await post(videoEndpoint,{youtubePostEn:{...youtubePostEn,description:'<text>'},rev:koreanPost.rev})).status,400);
+  assert.equal((await post(videoEndpoint,{youtubePostEn:{...youtubePostEn,description:'x'.repeat(5001)},rev:koreanPost.rev})).status,400);
+  await writeFile(youtubeFile,JSON.stringify(youtubePostEn));
+  const videoPost=JSON.parse((await run(process.execPath,['cli.mjs','youtube-post-en',videoProject.id,youtubeFile],cliOptions)).stdout).project;
   assert.deepEqual(videoPost.youtubePost,youtubePost);
+  assert.deepEqual(videoPost.youtubePostEn,youtubePostEn);
   assert.equal(videoPost.caption,'');
 
   const projectFolder=path.join(directory,videoProject.id);
@@ -174,6 +186,7 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   assert.equal((await post(videoEndpoint+'/restore',{rev:videoPost.rev-1})).status,409);
   const restored=await (await post(videoEndpoint+'/restore',{rev:videoPost.rev})).json();
   assert.deepEqual(restored.project.youtubePost,youtubePost);
+  assert.deepEqual(restored.project.youtubePostEn,youtubePostEn);
   assert.equal(restored.project.rev,videoPost.rev+1);
   assert.deepEqual(await (await get('/api/trash')).json(),[]);
   assert.equal(await readFile(path.join(projectFolder,'media','image.png'),'utf8'),'fixture');

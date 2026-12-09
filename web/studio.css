@@ -75,6 +75,8 @@ button:disabled { cursor: default; opacity: .53; }
 .muted, .hint, .count { color: var(--muted); font-size: .86rem; }
 .hint { margin-top: 8px; }
 #post-caption h2 { margin-bottom: 12px; }
+#post-caption h3 { margin: 0; font-size: 1rem; }
+#post-caption form + form { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 20px; }
 #post-caption textarea { line-height: 1.65; }
 .caption-count { margin: 0; margin-inline-start: auto; }
 .caption-count.over { color: var(--red); font-weight: 700; }

@@ -127,6 +127,7 @@ function queueProduction(record,options) {
 function jobStatus(record) {
   const jobs=jobList(record.id);
   const project={...record,caption:record.caption??'',youtubePost:record.youtubePost??{title:'',description:''},
+    youtubePostEn:record.youtubePostEn??{title:'',description:''},
     scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
   const exports=record.exports || [];
   return {project,jobs:jobs.map(({prompt,seed,...job})=>job),gpu,exports,
@@ -280,7 +281,7 @@ async function dispatch(req,res) {
   if (!item && req.method==='POST') {
     const body = await readJSON(req);
     const record = project(view);
-    if (('caption' in body||'youtubePost' in body)&&!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
+    if (('caption' in body||'youtubePost' in body||'youtubePostEn' in body)&&!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
     checkRev(record,body);
     if ('title' in body) record.title = short(body.title,100).trim() || record.title;
     if ('brief' in body) record.brief = short(body.brief,12000);
@@ -290,9 +291,10 @@ async function dispatch(req,res) {
       if (typeof body.caption!=='string' || [...body.caption].length>captionLimit) throw fail('게시 글은 2,200자까지 입력할 수 있어요.');
       record.caption=body.caption;
     }
-    if ('youtubePost' in body) {
+    for (const field of ['youtubePost','youtubePostEn']) {
+      if (!(field in body)) continue;
       if (workspaceOf(record.workspace)!=='youtube') throw fail('유튜브 프로젝트에서 제목과 설명을 저장할 수 있어요.');
-      record.youtubePost=youtubePost(body.youtubePost);
+      record[field]=youtubePost(body[field]);
     }
     return send(res,jobStatus(saveProject(record)));
   }
