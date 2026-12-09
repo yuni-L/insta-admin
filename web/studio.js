@@ -217,7 +217,9 @@ function drawInspector() {
     const comparisons=scene.versions.length+(scene.reference?1:0);
     const active=view.jobs.some(job=>job.scene===scene.id&&!['complete','failed'].includes(job.status));
     inspector='<section class="panel"><div class="panel-heading"><h2>'+ (position+1)+'. '+esc(scene.title)+'</h2><span class="pill '+(scene.status==='approved'?'':'wait')+'">'+reviews[scene.status]+'</span></div>'+
-      (comparisons>1?'<button class="btn primary wide" data-act="compare">버전 비교</button>':'')+
+      '<div class="media-actions">'+filePicker('scene-image-input','이미지 올리기','.jpg,.jpeg,.png,.webp')+
+      filePicker('scene-video-input','영상 올리기','.mp4,.mov,.webm')+
+      (comparisons>1?'<button class="btn" data-act="compare">버전 비교</button>':'')+'</div>'+
       '<form data-form="scene"><label class="field">장면 이름<input id="scene-title" name="title" maxlength="100" value="'+esc(scene.title)+'"></label>'+
       '<label class="field">콘티 문구<textarea name="text" rows="2" maxlength="900">'+esc(scene.text)+'</textarea></label>'+
       '<div class="between"><label class="field">길이(초)<input name="seconds" type="number" min=".5" max="30" step=".1" value="'+scene.seconds+'"></label>'+
@@ -225,8 +227,7 @@ function drawInspector() {
       '<label class="field">검수 메모<textarea name="note" rows="2" maxlength="2000">'+esc(scene.note)+'</textarea></label>'+
       (version?'<label class="field">선택 후보<select name="selected">'+scene.versions.map((candidate,i)=>'<option value="'+esc(candidate.file)+'" '+(candidate.file===version.file?'selected':'')+'>v'+(i+1)+' · '+esc(candidate.label)+'</option>').join('')+'</select></label>':'')+
       '<div class="row"><button class="btn">저장</button><button class="btn" value="approved" '+(!version?'disabled':'')+'>승인</button><button class="btn" value="revise">수정 요청</button></div></form></section>'+
-      '<section class="panel"><details class="test-controls" '+(!version?'open':'')+'><summary>미디어 가져오기 · 생성</summary>'+
-      '<label class="field">이미지 또는 영상<input id="scene-input" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.webm"></label>'+
+      '<section class="panel"><details class="test-controls" '+(!version?'open':'')+'><summary>미디어 생성</summary>'+
       '<form data-form="generate"><label class="field">프롬프트<textarea name="prompt" rows="3" required maxlength="4000">'+esc(scene.prompt)+'</textarea></label>'+
       '<label class="field">영상 기준 이미지<select name="input">'+scene.versions.filter(item=>item.kind==='image').map((item,index)=>'<option value="'+esc(item.file)+'">'+(index+1)+'. '+esc(item.label)+'</option>').join('')+'</select></label>'+
       '<div class="row"><button class="btn" value="image" '+(active?'disabled':'')+'>이미지 생성</button><button class="btn" value="video" '+(active||!scene.versions.some(item=>item.kind==='image')?'disabled':'')+'>영상 생성</button></div></form>'+
@@ -398,13 +399,20 @@ document.addEventListener('change',event=>{
   }
   const file=field.files?.[0];
   if(!file)return;
-  const video=/\.(mp4|mov|webm)$/i.test(file.name);
-  let kind=video?'video':'image';
+  if (working) {
+    field.value='';
+    notice('진행 중인 작업이 끝난 뒤 파일을 다시 선택해 주세요.');
+    return;
+  }
+  let kind=field.id==='scene-video-input'?'video':'image';
   let role='';
   if(field.id==='voice-input'){kind='audio';role='voice';}
   if(field.id==='review-input'){kind='video';role='review';}
   const search=new URLSearchParams({kind,role,name:file.name,scene:current()?.id || ''});
-  void mutate(()=>api(route('/upload?'+search),file,true),'파일을 프로젝트에 저장했습니다.');
+  field.value='';
+  const message=role ? '파일을 프로젝트에 저장했습니다.' : (kind==='image'?'이미지를':'영상을')+' 장면 후보로 올렸습니다.';
+  notice('파일을 올리는 중입니다.');
+  void mutate(()=>api(route('/upload?'+search),file,true),message);
 });
 $('#compare').addEventListener('close',()=>$('#compare-body').replaceChildren());
 async function init() {
