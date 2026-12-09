@@ -20,11 +20,14 @@ node cli.mjs new "새 영상" youtube
 node cli.mjs show <project-id>
 node cli.mjs storyboard <project-id> /path/to/storyboard.json
 node cli.mjs caption <project-id> /path/to/caption.txt
+node cli.mjs youtube-post <project-id> /path/to/youtube-post.json
 ```
 
 콘티 JSON은 `scenes` 배열을 받습니다. 각 장면에는 `title`, `text`, `seconds`를 지정할 수 있습니다. 기존 장면을 수정할 때는 `id`를 전달합니다. `show`로 조회한 `rev`를 함께 보내면 다른 변경을 덮어쓰지 않습니다.
 
 인스타 프로젝트의 게시 글은 화면의 **게시 글 (캡션)** 또는 `cli.mjs caption`으로 저장할 수 있습니다. 게시 글의 줄바꿈과 이모지는 그대로 저장합니다. 파일 경로 대신 `-`를 전달하면 표준 입력을 읽습니다.
+
+유튜브 게시 글은 화면에서 제목과 설명을 따로 복사할 수 있습니다. `cli.mjs youtube-post`는 `title`과 `description`을 담은 JSON 파일 또는 표준 입력을 받습니다. 프로젝트를 삭제하면 로컬 휴지통에 이동하며, 해당 작업실의 프로젝트 목록에서 복원할 수 있습니다.
 
 데이터는 기본적으로 저장소의 `projects/`에 기록됩니다. `projects/`는 Git에서 제외됩니다. `STUDIO_PROJECTS`로 별도 위치를 지정할 경우 개인 데이터는 저장소 밖에 두세요. 작업실은 로컬 주소에서만 실행됩니다. 자막 글꼴을 바꾸려면 `STUDIO_FONT`에 폰트 파일 경로를 지정하세요.
 

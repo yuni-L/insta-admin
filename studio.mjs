@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addProject, asset, atomic, fail, folder, idPattern, jobList, list, mediaPattern, newScene, now, project, saveProject, sceneOf, uid, validateWorkspace, workspaceOf } from './store.mjs';
+import { addProject, archiveProject, asset, atomic, fail, folder, idPattern, jobList, list, mediaPattern, newScene, now, project, saveProject, sceneOf, trashProjects, restoreProject, uid, validateWorkspace, workspaceOf } from './store.mjs';
 import { advance,busyJob,command,connection,status } from './remote.mjs';
 import { bilingualFiles,createBilingual,validateBilingual } from './bilingual.mjs';
 
@@ -19,6 +19,7 @@ const sshConfig = path.resolve(process.env.STUDIO_SSH_CONFIG || path.join(root,'
 const link = connection(sshConfig);
 const renderLocks = new Set();
 const requestsInFlight = new Set();
+const uploadingProjects = new Map();
 const formats = {
   '.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8',
   '.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp',
@@ -41,6 +42,14 @@ const short = (value,max) => {
   return value;
 };
 const captionLimit = 2200;
+function youtubePost(value) {
+  const title=value?.title,description=value?.description;
+  if (typeof title!=='string'||typeof description!=='string'||[...title].length>100||[...description].length>5000) {
+    throw fail('유튜브 제목은 100자, 설명은 5,000자까지 입력할 수 있어요.');
+  }
+  if (/[<>\r\n]/u.test(title)||/[<>]/u.test(description)) throw fail('제목과 설명에는 꺾쇠를 쓸 수 없어요. 제목은 한 줄로 입력해 주세요.');
+  return {title,description};
+}
 const duration = value => {
   if (!Number.isFinite(value) || value < 0.5 || value > 30) throw fail('장면 길이는 0.5~30초로 입력해 주세요.');
   return Math.round(value*10)/10;
@@ -117,7 +126,8 @@ function queueProduction(record,options) {
 }
 function jobStatus(record) {
   const jobs=jobList(record.id);
-  const project={...record,caption:record.caption??'',scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
+  const project={...record,caption:record.caption??'',youtubePost:record.youtubePost??{title:'',description:''},
+    scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
   const exports=record.exports || [];
   return {project,jobs:jobs.map(({prompt,seed,...job})=>job),gpu,exports,
     exportCurrent:exportMatches(project,exports.at(-1)),rendering:renderLocks.has(record.id),production:production.publicView(record)};
@@ -244,6 +254,8 @@ async function dispatch(req,res) {
   if (route!=='api') throw fail('페이지를 찾을 수 없습니다.',404);
   if (req.method==='POST' && req.headers['x-studio-request']!=='1') throw fail('작업실 요청 헤더가 필요합니다.',403);
   if (id==='health' && req.method==='GET') return send(res,{ok:true,gpu});
+  if (id==='trash' && !view && req.method==='GET') return send(res,trashProjects().map(record=>
+    ({id:record.id,title:record.title,workspace:workspaceOf(record.workspace),rev:record.rev})));
   if (id==='reconnect' && req.method==='POST') {
     if (!existsSync(sshConfig)) throw fail('원격 연결 설정 파일이 필요합니다.',409);
     await link.reconnect();
@@ -268,7 +280,7 @@ async function dispatch(req,res) {
   if (!item && req.method==='POST') {
     const body = await readJSON(req);
     const record = project(view);
-    if ('caption' in body && !Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
+    if (('caption' in body||'youtubePost' in body)&&!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
     checkRev(record,body);
     if ('title' in body) record.title = short(body.title,100).trim() || record.title;
     if ('brief' in body) record.brief = short(body.brief,12000);
@@ -278,12 +290,42 @@ async function dispatch(req,res) {
       if (typeof body.caption!=='string' || [...body.caption].length>captionLimit) throw fail('게시 글은 2,200자까지 입력할 수 있어요.');
       record.caption=body.caption;
     }
+    if ('youtubePost' in body) {
+      if (workspaceOf(record.workspace)!=='youtube') throw fail('유튜브 프로젝트에서 제목과 설명을 저장할 수 있어요.');
+      record.youtubePost=youtubePost(body.youtubePost);
+    }
     return send(res,jobStatus(saveProject(record)));
   }
   if (req.method!=='POST') throw fail('요청을 찾을 수 없습니다.',404);
-  if (item==='upload') return send(res,await upload(req,view,url));
+  if (item==='upload') {
+    uploadingProjects.set(view,(uploadingProjects.get(view)||0)+1);
+    try { return send(res,await upload(req,view,url)); }
+    finally {
+      const count=uploadingProjects.get(view)-1;
+      if (count) uploadingProjects.set(view,count);
+      else uploadingProjects.delete(view);
+    }
+  }
   const body = await readJSON(req);
+  if (item==='restore') {
+    if (!Number.isInteger(body.rev)) throw fail('휴지통 목록을 다시 확인해 주세요.',409);
+    return send(res,jobStatus(restoreProject(view,body.rev)));
+  }
   const record = project(view);
+  if (item==='trash') {
+    if (!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
+    checkRev(record,body);
+    const outstanding=jobList(view).some(job=>{
+      const files=[job.inputRemote,...(job.outputs||[]).map(output=>output.filename)].filter(Boolean);
+      return busyJob(job)||(files.length&&(!job.cleanedAt||job.cleanupError||files.some(file=>!job.cleanupVerified?.includes(file))));
+    });
+    const productionState=production.publicView(record)?.state;
+    if (uploadingProjects.has(view)||renderLocks.has(view)||outstanding||['queued','subtitles','encoding'].includes(productionState)) {
+      throw fail('파일 저장, 영상 제작 또는 원격 정리가 끝난 뒤 삭제해 주세요.',409);
+    }
+    archiveProject(view);
+    return send(res,{archived:view});
+  }
   if (item==='storyboard') {
     checkRev(record,body);
     if (!Array.isArray(body.scenes) || !body.scenes.length || body.scenes.length > 60) throw fail('콘티에는 1~60개 장면이 필요합니다.');

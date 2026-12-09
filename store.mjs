@@ -44,6 +44,33 @@ export function project(id) {
   if (!existsSync(file)) throw fail('프로젝트를 찾을 수 없습니다.',404);
   return read(file);
 }
+function trashFolder(id) {
+  return path.join(projectRoot,'.trash',path.basename(folder(id)));
+}
+export function trashProjects() {
+  const directory=path.join(projectRoot,'.trash');
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory,{withFileTypes:true})
+    .filter(entry=>entry.isDirectory()&&idPattern.test(entry.name))
+    .map(entry=>read(path.join(directory,entry.name,'project.json')));
+}
+export function archiveProject(id) {
+  const target=trashFolder(id);
+  if (existsSync(target)) throw fail('같은 프로젝트가 이미 휴지통에 있어요.',409);
+  mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
+  renameSync(folder(id),target);
+}
+export function restoreProject(id,rev) {
+  const source=trashFolder(id);
+  const metadata=path.join(source,'project.json');
+  if (!existsSync(metadata)) throw fail('휴지통에서 프로젝트를 찾을 수 없어요.',404);
+  const record=read(metadata);
+  if (record.rev!==rev||existsSync(folder(id))) throw fail('프로젝트 목록을 다시 확인해 주세요.',409);
+  record.rev++;
+  atomic(metadata,record);
+  renameSync(source,folder(id));
+  return record;
+}
 export function saveProject(value) {
   value.rev = (value.rev || 0) + 1;
   atomic(path.join(folder(value.id),'project.json'),value);
