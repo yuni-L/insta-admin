@@ -162,6 +162,33 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   assert.match(download.headers.get('content-disposition'),/^attachment;.*instagram-thumbnail\.png$/);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()),thumbnail);
 
+  await writeFile(captionRecordPath,JSON.stringify({...captionRecord,title:'걱정 없다는 말 / 테스트'}));
+  await mkdir(path.join(exportFolder,'clips'));
+  await writeFile(path.join(exportFolder,'timeline.mp4'),'timeline');
+  await writeFile(path.join(exportFolder,'clips','01.mp4'),'motion clip');
+  await writeFile(path.join(exportFolder,'captions.srt'),'한국어');
+  await run('/usr/bin/zip',['-q','capcut.zip','timeline.mp4','captions.srt','clips/01.mp4'],{cwd:exportFolder});
+  const originalArchive=await readFile(path.join(exportFolder,'capcut.zip'));
+  const archiveUrl='/exports/'+state.project.id+'/'+thumbnailExport+'/capcut.zip?download';
+  const archiveStem='capcut-걱정없다는말테스트-'+thumbnailExport;
+  const savedArchive=path.join(directory,'archive-test.zip');
+  async function readCapCutDownload() {
+    const reply=await get(archiveUrl);
+    assert.equal(reply.status,200,reply.ok?undefined:await reply.text());
+    assert.equal(reply.headers.get('content-type'),'application/zip');
+    assert.equal(decodeURIComponent(reply.headers.get('content-disposition')),"attachment; filename*=UTF-8''"+archiveStem+'.zip');
+    await writeFile(savedArchive,Buffer.from(await reply.arrayBuffer()));
+    return (await run('python3',['-m','zipfile','-l',savedArchive])).stdout.trimEnd().split('\n').slice(1)
+      .map(entry=>entry.trim().split(/\s+/)[0]);
+  }
+  const entries=await readCapCutDownload();
+  assert.deepEqual(entries.filter(entry=>!entry.endsWith('/')).sort(),[
+    archiveStem+'/captions.srt',archiveStem+'/clips/01.mp4',archiveStem+'/timeline.mp4'
+  ]);
+  await writeFile(path.join(exportFolder,'short-en.srt'),'English subtitle');
+  assert.ok((await readCapCutDownload()).includes(archiveStem+'/short-en.srt'));
+  assert.deepEqual(await readFile(path.join(exportFolder,'capcut.zip')),originalArchive);
+
   const videoProject=(await (await post('/api/projects',{title:'보관 테스트',workspace:'youtube'})).json()).project;
   const videoEndpoint='/api/projects/'+videoProject.id;
   const youtubePost={title:'영상 제목 📖',description:'동영상 설명\n\n#이야기 #일상\n'};

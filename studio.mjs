@@ -1,6 +1,6 @@
 import http from 'node:http';
-import { randomInt } from 'node:crypto';
-import { createReadStream,createWriteStream,existsSync,readFileSync,statSync,renameSync,rmSync,mkdirSync,writeFileSync,copyFileSync } from 'node:fs';
+import { createHash,randomInt } from 'node:crypto';
+import { createReadStream,createWriteStream,existsSync,readFileSync,readdirSync,statSync,renameSync,rmSync,mkdirSync,mkdtempSync,writeFileSync,copyFileSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import path from 'node:path';
@@ -20,6 +20,7 @@ const link = connection(sshConfig);
 const renderLocks = new Set();
 const requestsInFlight = new Set();
 const uploadingProjects = new Map();
+const capcutDownloads = new Map();
 const formats = {
   '.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8',
   '.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp',
@@ -69,11 +70,11 @@ async function readJSON(req) {
   try { return JSON.parse(Buffer.concat(chunks)); }
   catch { throw fail('JSON 입력을 읽을 수 없습니다.'); }
 }
-function sendFile(req,res,file,download=false) {
+function sendFile(req,res,file,download=false,name=path.basename(file)) {
   if (!existsSync(file) || !statSync(file).isFile()) throw fail('파일을 찾을 수 없습니다.',404);
   const size = statSync(file).size;
   const headers = {'Content-Type':formats[path.extname(file).toLowerCase()] || 'application/octet-stream','Accept-Ranges':'bytes','Cache-Control':'no-cache'};
-  if (download) headers['Content-Disposition'] = "attachment; filename*=UTF-8''" + encodeURIComponent(path.basename(file));
+  if (download) headers['Content-Disposition'] = "attachment; filename*=UTF-8''" + encodeURIComponent(name);
   if (req.headers.range) {
     const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
     const start = match?.[1] ? Number(match[1]) : Math.max(0,size - Number(match?.[2]));
@@ -89,6 +90,43 @@ function sendFile(req,res,file,download=false) {
     res.writeHead(200,{ ...headers,'Content-Length':size });
     createReadStream(file).pipe(res);
   }
+}
+function capcutName(title,code) {
+  const label=title.normalize('NFC').replace(/[‐‑‒–—―]/gu,'-').replace(/[^\p{L}\p{N}\p{M}_-]/gu,'')
+    .replace(/^[\p{M}_-]+|[_-]+$/gu,'');
+  return 'capcut-'+([...label].slice(0,36).join('')||'프로젝트')+'-'+code;
+}
+async function capcutDownload(directory,name) {
+  if (!statSync(path.join(directory,'capcut.zip'),{throwIfNoEntry:false})?.isFile()) throw fail('파일을 찾을 수 없습니다.',404);
+  const clips=path.join(directory,'clips');
+  const candidates=['timeline.mp4','captions.srt','short-ko.srt','short-en.srt','README.txt',
+    ...types.audio.map(extension=>'voice'+extension)];
+  if (statSync(clips,{throwIfNoEntry:false})?.isDirectory()) {
+    candidates.push(...readdirSync(clips).filter(file=>/^\d{2}\.[a-z0-9]+$/u.test(file)).sort().map(file=>path.join('clips',file)));
+  }
+  const members=candidates.flatMap(file=>{
+    const stat=statSync(path.join(directory,file),{throwIfNoEntry:false});
+    return stat?.isFile()?[[file,stat.ino,stat.size,stat.mtimeMs]]:[];
+  });
+  if (!members.some(([file])=>file==='timeline.mp4')) throw fail('편집용 영상을 찾을 수 없습니다.',404);
+  // Cache by the source files, including captions added after the original export.
+  const stamp=createHash('sha256').update(JSON.stringify([name,members])).digest('hex').slice(0,24);
+  const cached=path.join(directory,'.capcut-'+stamp+'.zip');
+  if (existsSync(cached)) return cached;
+  if (!capcutDownloads.has(cached)) {
+    capcutDownloads.set(cached,(async()=>{
+      const stage=mkdtempSync(path.join(directory,'.capcut-'));
+      try {
+        const bundle=path.join(stage,'download.zip');
+        await command(python,[path.join(root,'package-capcut.py'),directory,bundle,name,...members.map(([file])=>file)],{timeout:120000});
+        renameSync(bundle,cached);
+      } finally {
+        rmSync(stage,{recursive:true,force:true});
+      }
+      return cached;
+    })().finally(()=>capcutDownloads.delete(cached)));
+  }
+  return capcutDownloads.get(cached);
 }
 function timelineInputs(record) {
   return record.scenes.map(scene=>{
@@ -255,7 +293,15 @@ async function dispatch(req,res) {
   const [route,id,view,item,filename] = parts;
   if (req.method === 'GET' && ['','index.html','studio.css','studio.js'].includes(route) && parts.length === 1) return sendFile(req,res,path.join(root,'web',route || 'index.html'));
   if (req.method === 'GET' && route==='media' && parts.length===3) return sendFile(req,res,asset(id,view),url.searchParams.has('download'));
-  if (req.method === 'GET' && route==='exports' && parts.length===4 && /^[a-f0-9]{8}$/.test(view) && ['timeline.mp4','capcut.zip','captions.srt',thumbnailFile,...bilingualFiles].includes(item)) return sendFile(req,res,path.join(folder(id),'exports',view,item),url.searchParams.has('download'));
+  if (req.method === 'GET' && route==='exports' && parts.length===4 && /^[a-f0-9]{8}$/.test(view) && ['timeline.mp4','capcut.zip','captions.srt',thumbnailFile,...bilingualFiles].includes(item)) {
+    const directory=path.join(folder(id),'exports',view);
+    const download=url.searchParams.has('download');
+    if (item==='capcut.zip'&&download) {
+      const name=capcutName(project(id).title,view);
+      return sendFile(req,res,await capcutDownload(directory,name),true,name+'.zip');
+    }
+    return sendFile(req,res,path.join(directory,item),download);
+  }
   if (route!=='api') throw fail('페이지를 찾을 수 없습니다.',404);
   if (req.method==='POST' && req.headers['x-studio-request']!=='1') throw fail('작업실 요청 헤더가 필요합니다.',403);
   if (id==='health' && req.method==='GET') return send(res,{ok:true,gpu});
