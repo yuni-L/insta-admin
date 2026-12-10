@@ -82,6 +82,8 @@ button:disabled { cursor: default; opacity: .53; }
 .caption-count.over { color: var(--red); font-weight: 700; }
 .caption-feedback { margin: 0; }
 .caption-feedback:empty { display: none; }
+.export-thumbnail { display: flex; align-items: center; gap: 12px; margin: 12px 0; }
+.export-thumbnail img { width: 68px; height: auto; border-radius: 6px; }
 .count { margin-left: 3px; }
 .project-status { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; padding: 13px 16px; border-radius: 13px; background: #eaf0fc; border: 1px solid #cad9f0; }
 @media (min-width: 851px) { .project-status { position: sticky; top: 8px; z-index: 2; } }

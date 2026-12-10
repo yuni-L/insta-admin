@@ -124,12 +124,16 @@ function queueProduction(record,options) {
   if (queued) setImmediate(startProduction);
   return queued;
 }
+const thumbnailFile='instagram-thumbnail.png';
 function jobStatus(record) {
   const jobs=jobList(record.id);
   const project={...record,caption:record.caption??'',youtubePost:record.youtubePost??{title:'',description:''},
     youtubePostEn:record.youtubePostEn??{title:'',description:''},
     scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
-  const exports=record.exports || [];
+  const exports=(record.exports || []).map(entry=>{
+    const file=/^[a-f0-9]{8}$/.test(entry.code)&&path.join(folder(record.id),'exports',entry.code,thumbnailFile);
+    return file&&statSync(file,{throwIfNoEntry:false})?.isFile()?{...entry,thumbnail:true}:entry;
+  });
   return {project,jobs:jobs.map(({prompt,seed,...job})=>job),gpu,exports,
     exportCurrent:exportMatches(project,exports.at(-1)),rendering:renderLocks.has(record.id),production:production.publicView(record)};
 }
@@ -251,7 +255,7 @@ async function dispatch(req,res) {
   const [route,id,view,item,filename] = parts;
   if (req.method === 'GET' && ['','index.html','studio.css','studio.js'].includes(route) && parts.length === 1) return sendFile(req,res,path.join(root,'web',route || 'index.html'));
   if (req.method === 'GET' && route==='media' && parts.length===3) return sendFile(req,res,asset(id,view),url.searchParams.has('download'));
-  if (req.method === 'GET' && route==='exports' && parts.length===4 && /^[a-f0-9]{8}$/.test(view) && ['timeline.mp4','capcut.zip','captions.srt',...bilingualFiles].includes(item)) return sendFile(req,res,path.join(folder(id),'exports',view,item),url.searchParams.has('download'));
+  if (req.method === 'GET' && route==='exports' && parts.length===4 && /^[a-f0-9]{8}$/.test(view) && ['timeline.mp4','capcut.zip','captions.srt',thumbnailFile,...bilingualFiles].includes(item)) return sendFile(req,res,path.join(folder(id),'exports',view,item),url.searchParams.has('download'));
   if (route!=='api') throw fail('페이지를 찾을 수 없습니다.',404);
   if (req.method==='POST' && req.headers['x-studio-request']!=='1') throw fail('작업실 요청 헤더가 필요합니다.',403);
   if (id==='health' && req.method==='GET') return send(res,{ok:true,gpu});

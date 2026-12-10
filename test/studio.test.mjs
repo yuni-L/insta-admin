@@ -142,6 +142,26 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   assert.equal(afterCaption.brief,beforeCaption.brief);
   assert.deepEqual(afterCaption.scenes,beforeCaption.scenes);
 
+  const thumbnailExport='a1234567';
+  const captionProjectFolder=path.join(directory,state.project.id);
+  const captionRecordPath=path.join(captionProjectFolder,'project.json');
+  const captionRecord=JSON.parse(await readFile(captionRecordPath,'utf8'));
+  captionRecord.exports=[{code:thumbnailExport}];
+  await writeFile(captionRecordPath,JSON.stringify(captionRecord));
+  const exportFolder=path.join(captionProjectFolder,'exports',thumbnailExport);
+  const thumbnailUrl='/exports/'+state.project.id+'/'+thumbnailExport+'/instagram-thumbnail.png';
+  assert.equal((await get(thumbnailUrl)).status,404);
+  assert.equal((await (await get(endpoint)).json()).exports[0].thumbnail,undefined);
+  await mkdir(exportFolder,{recursive:true});
+  const thumbnail=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1sAAAAASUVORK5CYII=','base64');
+  await writeFile(path.join(exportFolder,'instagram-thumbnail.png'),thumbnail);
+  assert.equal((await (await get(endpoint)).json()).exports[0].thumbnail,true);
+  const download=await get(thumbnailUrl+'?download');
+  assert.equal(download.status,200);
+  assert.equal(download.headers.get('content-type'),'image/png');
+  assert.match(download.headers.get('content-disposition'),/^attachment;.*instagram-thumbnail\.png$/);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()),thumbnail);
+
   const videoProject=(await (await post('/api/projects',{title:'보관 테스트',workspace:'youtube'})).json()).project;
   const videoEndpoint='/api/projects/'+videoProject.id;
   const youtubePost={title:'영상 제목 📖',description:'동영상 설명\n\n#이야기 #일상\n'};

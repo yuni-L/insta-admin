@@ -237,6 +237,8 @@ function bilingualDelivery() {
     labels.map(([file,label])=>'<a class="btn" href="'+exp(code,file)+'?download">'+label+'</a>').join('')+'</div>':'')+
     (result.state==='ready'||result.state==='failed'?'<div class="actions">'+productionAction()+'</div>':'');
 }
+const thumbnailLink=entry=>entry.thumbnail?
+  '<a class="btn" href="'+exp(entry.code,'instagram-thumbnail.png')+'?download">썸네일 받기</a>':'';
 function drawDelivery() {
   if (view.production) { $('#delivery').innerHTML=bilingualDelivery(); return; }
   const latest=view.exports.at(-1);
@@ -252,8 +254,9 @@ function drawDelivery() {
     (rendering?'영상 만드는 중…':latest?'현재 장면으로 다시 만들기':'영상 만들기')+'</button></div>'+
     (latest?'<p class="hint">'+(view.exportCurrent?'마지막으로 만든 영상':'현재 장면과 다른 이전 영상')+' · '+esc(cleanupTime(latest.at))+' · '+(latest.burn?'자막 포함':'자막은 ZIP의 SRT 파일')+'</p>':
     '<p class="hint">'+(ready?'현재 선택한 장면을 순서대로 이어 붙입니다.':'모든 장면에 이미지나 영상을 넣으면 영상을 만들 수 있어요.')+'</p>')+
+    (latest?.thumbnail?'<div class="export-thumbnail"><img src="'+exp(latest.code,'instagram-thumbnail.png')+'" width="68" height="121" alt="인스타 릴스 썸네일">'+thumbnailLink(latest)+'</div>':'')+
     (view.exports.length>1?'<details><summary>이전 내보내기</summary><ul class="export-list">'+view.exports.slice(0,-1).reverse().map(entry=>
-      '<li><span>'+esc(cleanupTime(entry.at))+' · '+(entry.burn?'자막 포함':'편집용')+'</span><a class="btn" href="'+exp(entry.code,'capcut.zip')+'?download">CapCut 묶음 받기</a></li>').join('')+'</ul></details>':'');
+      '<li><span>'+esc(cleanupTime(entry.at))+' · '+(entry.burn?'자막 포함':'편집용')+'</span><a class="btn" href="'+exp(entry.code,'capcut.zip')+'?download">CapCut 묶음 받기</a>'+thumbnailLink(entry)+'</li>').join('')+'</ul></details>':'');
 }
 function postFields(record,key) {
   return key!=='caption' ? {title:record[key]?.title??'',caption:record[key]?.description??''} :
@@ -860,7 +863,7 @@ setInterval(async()=>{
       draw();
     } else {
       drawStatus();
-      if (next.rendering!==before.rendering||next.exportCurrent!==before.exportCurrent) drawDelivery();
+      if (next.rendering!==before.rendering||next.exportCurrent!==before.exportCurrent||JSON.stringify(next.exports)!==JSON.stringify(before.exports)) drawDelivery();
     }
   } catch {} finally { polling=false; }
 },4000);
