@@ -26,6 +26,8 @@ node cli.mjs youtube-post-en <project-id> /path/to/youtube-post-en.json
 
 콘티 JSON은 `scenes` 배열을 받습니다. 각 장면에는 `title`, `text`, `seconds`를 지정할 수 있습니다. 기존 장면을 수정할 때는 `id`를 전달합니다. `show`로 조회한 `rev`를 함께 보내면 다른 변경을 덮어쓰지 않습니다.
 
+프로젝트 상단의 콘티에 장면별 문구와 길이가 표시됩니다. 영상 미리보기에는 ComfyUI 모션이 들어간 내보내기와 검수본이 표시됩니다. ComfyUI 원본을 편집한 영상은 업로드 API에 `motionJob` 쿼리로 원본 작업 ID를 함께 보내면 미리보기에 반영됩니다.
+
 인스타 프로젝트의 게시 글은 화면의 **게시 글 (캡션)** 또는 `cli.mjs caption`으로 저장할 수 있습니다. 게시 글의 줄바꿈과 이모지는 그대로 저장합니다. 파일 경로 대신 `-`를 전달하면 표준 입력을 읽습니다.
 
 유튜브 게시 글은 한국어와 영어의 제목과 설명을 각각 저장하고 복사할 수 있습니다. 영어 문구는 YouTube Studio의 ‘제목 및 설명 번역’에 넣습니다. `cli.mjs youtube-post`와 `cli.mjs youtube-post-en`은 각각 한국어와 영어의 `title`과 `description`을 담은 JSON 파일 또는 표준 입력을 받습니다. 프로젝트를 삭제하면 로컬 휴지통에 이동하며, 해당 작업실의 프로젝트 목록에서 복원할 수 있습니다.

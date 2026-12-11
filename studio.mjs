@@ -134,14 +134,30 @@ function timelineInputs(record) {
     return chosen ? {file:chosen.file,text:scene.text,seconds:scene.seconds,kind:chosen.kind} : null;
   });
 }
-function exportMatches(record,entry) {
-  if (!entry || !/^[a-f0-9]{8}$/.test(entry.code)) return false;
+function exportManifest(record,entry) {
+  if (!entry || !/^[a-f0-9]{8}$/.test(entry.code)) return null;
   try {
-    const manifest=JSON.parse(readFileSync(path.join(folder(record.id),'exports',entry.code,'manifest.json'),'utf8'));
-    const inputs=timelineInputs(record);
-    return (manifest.voice||null)===(record.voice||null) && inputs.length===manifest.scenes.length &&
-      inputs.every((scene,index)=>scene && Object.entries(scene).every(([name,value])=>value===manifest.scenes[index][name]));
-  } catch { return false; }
+    return JSON.parse(readFileSync(path.join(folder(record.id),'exports',entry.code,'manifest.json'),'utf8'));
+  } catch { return null; }
+}
+function exportMatches(record,manifest) {
+  if (!Array.isArray(manifest?.scenes)) return false;
+  const inputs=timelineInputs(record);
+  return (manifest.voice||null)===(record.voice||null) && inputs.length===manifest.scenes.length &&
+    inputs.every((scene,index)=>scene && Object.entries(scene).every(([name,value])=>value===manifest.scenes[index]?.[name]));
+}
+function motionMedia(record,jobs) {
+  const videoJobs=jobs.filter(job=>job.kind==='video'&&['cleanup','complete'].includes(job.status)&&job.outputs?.length);
+  const jobById=new Map(videoJobs.map(job=>[job.id,job]));
+  const files=new Set(videoJobs.flatMap(job=>job.outputs.map(output=>output.local)));
+  for (const scene of record.scenes) for (const version of scene.versions) {
+    if (version.kind==='video'&&jobById.get(version.motionJob)?.scene===scene.id) files.add(version.file);
+  }
+  if (record.review&&jobById.has(record.reviewMotionJob)) files.add(record.review);
+  return files;
+}
+function hasMotion(manifest,files) {
+  return Array.isArray(manifest?.scenes)&&manifest.scenes.some(scene=>scene?.kind==='video'&&files.has(scene.file));
 }
 function scenesWithMedia(record,jobs) {
   return record.scenes.map(scene=>{
@@ -165,15 +181,19 @@ function queueProduction(record,options) {
 const thumbnailFile='instagram-thumbnail.png';
 function jobStatus(record) {
   const jobs=jobList(record.id);
+  const files=motionMedia(record,jobs);
   const project={...record,caption:record.caption??'',youtubePost:record.youtubePost??{title:'',description:''},
     youtubePostEn:record.youtubePostEn??{title:'',description:''},
     scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
   const exports=(record.exports || []).map(entry=>{
     const file=/^[a-f0-9]{8}$/.test(entry.code)&&path.join(folder(record.id),'exports',entry.code,thumbnailFile);
-    return file&&statSync(file,{throwIfNoEntry:false})?.isFile()?{...entry,thumbnail:true}:entry;
+    return {...entry,comfyMotion:hasMotion(exportManifest(record,entry),files),
+      ...(file&&statSync(file,{throwIfNoEntry:false})?.isFile()?{thumbnail:true}:{})};
   });
   return {project,jobs:jobs.map(({prompt,seed,...job})=>job),gpu,exports,
-    exportCurrent:exportMatches(project,exports.at(-1)),rendering:renderLocks.has(record.id),production:production.publicView(record)};
+    reviewComfyMotion:files.has(record.review),
+    exportCurrent:exportMatches(project,exportManifest(record,exports.at(-1))),
+    rendering:renderLocks.has(record.id),production:production.publicView(record)};
 }
 function checkRev(record,body) {
   if (body.rev !== undefined && record.rev !== body.rev) throw fail('다른 창이나 터미널에서 먼저 저장했습니다. 새로고침 후 다시 적용해 주세요.',409);
@@ -213,6 +233,12 @@ async function upload(req,id,url) {
   if (role === 'voice' && kind !== 'audio' || role === 'review' && kind !== 'video') throw fail('음성 또는 영상 형식이 맞지 않습니다.');
   const sceneId = url.searchParams.get('scene');
   if (role !== 'voice' && role !== 'review') sceneOf(record,sceneId);
+  const motionJob=url.searchParams.get('motionJob');
+  if (motionJob) {
+    const source=jobList(id).find(job=>job.id===motionJob);
+    if (kind!=='video'||source?.kind!=='video'||!['cleanup','complete'].includes(source.status)
+      ||!source.outputs?.length||(role!=='review'&&source.scene!==sceneId)) throw fail('ComfyUI 영상의 원본 작업을 확인해 주세요.');
+  }
   const name = uid()+extension;
   const destination = asset(id,name);
   const temp = destination + '.upload';
@@ -230,10 +256,13 @@ async function upload(req,id,url) {
     renameSync(temp,destination);
     const latest = project(id);
     if (role === 'voice') latest.voice = name;
-    else if (role === 'review') latest.review = name;
+    else if (role === 'review') {
+      latest.review = name;
+      latest.reviewMotionJob = motionJob;
+    }
     else {
       const scene = sceneOf(latest,sceneId);
-      scene.versions.push({file:name,kind,label:'가져온 ' + (kind==='video'?'영상':'이미지')});
+      scene.versions.push({file:name,kind,label:'가져온 ' + (kind==='video'?'영상':'이미지'),...(motionJob?{motionJob}:{})});
       scene.selected ||= name;
       scene.status = 'pending';
     }
@@ -316,11 +345,13 @@ async function dispatch(req,res) {
   if (id!=='projects') throw fail('요청을 찾을 수 없습니다.',404);
   if (!view && req.method==='GET') return send(res,list().map(record=>{
     const {id,title,rev,workspace,scenes,review}=record;
-    const pending=jobList(id).filter(busyJob);
+    const jobs=jobList(id);
+    const pending=jobs.filter(busyJob);
+    const files=motionMedia(record,jobs);
     return {id,title,rev,workspace:workspaceOf(workspace),sceneCount:scenes.length,
       approved:scenes.filter(scene=>scene.status==='approved').length,
       pending:pending.length,cleanup:pending.filter(job=>job.status==='cleanup').length,
-      videoReady:Boolean(review || record.exports?.length)};
+      videoReady:files.has(review)||Boolean(record.exports?.some(entry=>hasMotion(exportManifest(record,entry),files)))};
   }));
   if (!view && req.method==='POST') {
     const {title,workspace='instagram',brief=''} = await readJSON(req);

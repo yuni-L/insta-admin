@@ -45,6 +45,12 @@ button:disabled { cursor: default; opacity: .53; }
 #stage { display: grid; gap: 16px; min-width: 0; }
 .project-head { display: grid; justify-items: start; gap: 9px; margin-block: 2px 4px; }
 .project-head-actions { display: flex; justify-content: space-between; gap: 12px; width: 100%; }
+.storyboard-list { display: grid; gap: 8px; margin: 0; padding-left: 24px; }
+.storyboard-list li::marker { color: var(--muted); }
+.storyboard-list li { padding-left: 4px; }
+.storyboard-list li > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.storyboard-list .hint { margin: 0; }
+.storyboard-list p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .text-button.danger, .btn.danger { color: var(--red); }
 .btn.danger { background: var(--red-soft); }
 .btn {

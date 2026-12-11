@@ -10,7 +10,7 @@ let records = [];
 let sceneId = '';
 let working = false;
 const url = new URL(location.href);
-let initialSection={brief:'story-start',edit:'delivery',export:'delivery',post:'post-caption'}[url.searchParams.get('tab')];
+let initialSection={brief:'storyboard',edit:'delivery',export:'delivery',post:'post-caption'}[url.searchParams.get('tab')];
 let showProjects=url.searchParams.get('view')==='projects';
 let pid = url.searchParams.get('project') || '';
 let workspace = workspaceOf(url.searchParams.get('workspace'));
@@ -156,7 +156,8 @@ function projectStatus(production=view.production) {
   else if (renderPending || view.rendering) next='영상과 CapCut 자료를 만들고 있어요.';
   else if (needsReview>=0) next=(needsReview+1)+'번 장면을 확인해 주세요.';
   else if (missing>=0) next=(missing+1)+'번 장면에 이미지나 영상을 넣어 주세요.';
-  else if (view.exportCurrent) next='영상을 확인하거나 CapCut 자료를 받아 보세요.';
+  else if (view.exportCurrent) next=view.exports.at(-1)?.comfyMotion
+    ?'모션 영상을 확인하거나 CapCut 자료를 받아 보세요.':'CapCut 자료를 받아 보세요.';
   else if (view.exports.length) next='현재 장면으로 영상을 다시 만들어 주세요.';
   else if (scenes.length) next='승인한 장면으로 영상을 만들 수 있어요.';
   else next='대화창에서 콘티를 시작하거나 장면을 추가해 주세요.';
@@ -172,21 +173,28 @@ function projectStatus(production=view.production) {
     view.exportCurrent?'<a class="btn primary" href="'+exp(view.exports.at(-1).code,'capcut.zip')+'?download">CapCut 묶음 받기</a>':
     scenes.length&&missing<0&&!renderPending&&!view.rendering?'<button class="btn primary" data-act="render">'+(view.exports.length?'영상 다시 만들기':'영상 만들기')+'</button>':'');
 }
+function storyboard() {
+  const scenes=view.project.scenes;
+  return '<section class="sheet" id="storyboard" aria-labelledby="storyboard-title">'+
+    '<div class="sheet-heading"><h2 id="storyboard-title">콘티</h2></div>'+
+    (scenes.length?'<ol class="storyboard-list">'+scenes.map(scene=>
+      '<li><div><strong>'+esc(scene.title)+'</strong><span class="hint">'+esc(scene.seconds)+'초</span></div>'+
+      '<p>'+esc(scene.text||'콘티 문구를 아직 입력하지 않았어요.')+'</p></li>').join('')+'</ol>':
+      '<p class="hint">아직 장면을 작성하지 않았어요.</p>')+'</section>';
+}
 function player() {
-  const latest=view.exports.at(-1);
-  const review=view.project.review;
-  const code=view.production?.code;
   const choices=[
-    ...(review?[{label:'가져온 편집본',src:media(review)}]:[]),
-    ...(code?[{label:'한국어 자막 시안',src:exp(code,'short-ko.mp4')},{label:'영어 자막 시안',src:exp(code,'short-en.mp4')}]:[]),
-    ...(latest?[{label:(view.exportCurrent?'최근 영상':'이전 장면으로 만든 영상')+(latest.burn?' · 자막 포함':' · 편집용'),src:exp(latest.code,'timeline.mp4')}]:[])
+    ...(view.reviewComfyMotion?[{label:'ComfyUI 모션 편집본',src:media(view.project.review)}]:[]),
+    ...view.exports.filter(entry=>entry.comfyMotion).slice().reverse().map(entry=>({
+      label:'ComfyUI 모션 · '+cleanupTime(entry.at)+' · '+entry.code,src:exp(entry.code,'timeline.mp4')
+    }))
   ];
   return '<div class="sheet-heading"><h2>영상 미리보기</h2>'+
     (choices.length>1?'<select id="preview-source" aria-label="미리 볼 영상">'+choices.map(item=>
-      '<option value="'+item.src+'">'+item.label+'</option>').join('')+'</select>':
-      choices.length?'<span class="muted">'+choices[0].label+'</span>':'')+'</div>'+
+      '<option value="'+esc(item.src)+'">'+esc(item.label)+'</option>').join('')+'</select>':
+      choices.length?'<span class="muted">'+esc(choices[0].label)+'</span>':'')+'</div>'+
     (choices.length?'<video class="main-video" controls playsinline preload="metadata" src="'+choices[0].src+'" aria-label="프로젝트 영상"></video>':
-    '<div class="video-placeholder"><span aria-hidden="true">▶</span><p>아직 완성 영상이 없어요.</p><small>장면을 먼저 확인할 수 있어요.</small></div>');
+    '<div class="video-placeholder"><p>아직 ComfyUI 모션 영상이 없어요.</p></div>');
 }
 function drawSceneList() {
   const scenes=view.project.scenes;
@@ -405,6 +413,7 @@ function draw() {
     '<button class="text-button back" data-act="projects">← 프로젝트 목록</button>'+
     '<button class="text-button danger" data-act="trash-project">프로젝트 삭제</button></div>'+
     '<h1>'+esc(record.title)+'</h1></header>'+
+    storyboard()+
     '<section id="project-status" class="project-status" aria-label="진행 상태" '+(starting?'hidden':'')+'></section>'+
     (starting ? storyStart()+'<details class="sheet" id="manual-scenes"><summary>직접 장면 쓰기 · 원본 올리기</summary><div class="detail-body">'+sceneSections+'</div></details>'
       : '<div class="review-layout"><section class="sheet video-sheet">'+player()+'</section>'+sceneSections+'</div>')+

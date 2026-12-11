@@ -189,6 +189,33 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   assert.ok((await readCapCutDownload()).includes(archiveStem+'/short-en.srt'));
   assert.deepEqual(await readFile(path.join(exportFolder,'capcut.zip')),originalArchive);
 
+  const sceneId=captionRecord.scenes[0].id;
+  const motionId='4b7eb3ff-f2ee-4073-83a7-39c6524762e4';
+  const sourceMotion='ystudio_'+motionId+'_00001_.mp4';
+  const motionCode='a1234568';
+  const editedCode='a1234569';
+  const externalVideo='external.mp4';
+  const editedVideo='edited.mp4';
+  const entriesByCode={
+    [thumbnailExport]:externalVideo,[motionCode]:sourceMotion,[editedCode]:editedVideo
+  };
+  await writeFile(path.join(captionProjectFolder,'jobs',motionId+'.json'),JSON.stringify({
+    id:motionId,scene:sceneId,kind:'video',status:'complete',outputs:[{local:sourceMotion}]
+  }));
+  for (const [code,file] of Object.entries(entriesByCode)) {
+    const folder=path.join(captionProjectFolder,'exports',code);
+    await mkdir(folder,{recursive:true});
+    await writeFile(path.join(folder,'manifest.json'),JSON.stringify({scenes:[{file,kind:'video'}]}));
+  }
+  captionRecord.scenes[0].versions.push({file:editedVideo,kind:'video',motionJob:motionId});
+  const withMotion={...captionRecord,exports:Object.keys(entriesByCode).map(code=>({code})),review:externalVideo};
+  await writeFile(captionRecordPath,JSON.stringify(withMotion));
+  const motionState=await (await get(endpoint)).json();
+  assert.deepEqual(motionState.exports.map(entry=>entry.comfyMotion),[false,true,true]);
+  assert.equal(motionState.reviewComfyMotion,false);
+  await writeFile(captionRecordPath,JSON.stringify({...withMotion,reviewMotionJob:motionId}));
+  assert.equal((await (await get(endpoint)).json()).reviewComfyMotion,true);
+
   const videoProject=(await (await post('/api/projects',{title:'보관 테스트',workspace:'youtube'})).json()).project;
   const videoEndpoint='/api/projects/'+videoProject.id;
   const youtubePost={title:'영상 제목 📖',description:'동영상 설명\n\n#이야기 #일상\n'};
