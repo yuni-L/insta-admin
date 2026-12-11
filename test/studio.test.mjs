@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -186,23 +186,13 @@ test('starts without personal data and saves a project safely', {timeout:12000},
     archiveStem+'/captions.srt',archiveStem+'/clips/01.mp4',archiveStem+'/timeline.mp4'
   ]);
   await writeFile(path.join(exportFolder,'short-en.srt'),'English subtitle');
-  assert.ok((await readCapCutDownload()).includes(archiveStem+'/short-en.srt'));
-  const coverA=path.join(exportFolder,'cover-a.png');
-  const coverB=path.join(exportFolder,'cover-b.png');
-  await writeFile(coverA,'cover A');
-  const singleCover=await readCapCutDownload();
-  assert.ok(singleCover.includes(archiveStem+'/cover-a.png'));
-  assert.ok(!singleCover.includes(archiveStem+'/cover-b.png'));
-  await writeFile(coverB,'cover B');
-  assert.deepEqual((await readCapCutDownload()).filter(entry=>/\/cover-[ab]\.png$/.test(entry)).sort(),[
-    archiveStem+'/cover-a.png',archiveStem+'/cover-b.png'
-  ]);
-  await writeFile(coverA,'cover 2');
-  const modifiedTime=new Date('2020-01-01T00:00:00Z');
-  await utimes(coverA,modifiedTime,modifiedTime);
-  await readCapCutDownload();
-  const updatedCover=await run('/usr/bin/unzip',['-p',savedArchive,archiveStem+'/cover-a.png']);
-  assert.equal(updatedCover.stdout,'cover 2');
+  const bilingualEntries=await readCapCutDownload();
+  assert.ok(bilingualEntries.includes(archiveStem+'/short-en.srt'));
+  const archiveWithoutCovers=await readFile(savedArchive);
+  await writeFile(path.join(exportFolder,'cover-a.png'),thumbnail);
+  await writeFile(path.join(exportFolder,'cover-b.png'),thumbnail);
+  assert.deepEqual(await readCapCutDownload(),bilingualEntries);
+  assert.deepEqual(await readFile(savedArchive),archiveWithoutCovers);
   assert.deepEqual(await readFile(path.join(exportFolder,'capcut.zip')),originalArchive);
 
   const sceneId=captionRecord.scenes[0].id;

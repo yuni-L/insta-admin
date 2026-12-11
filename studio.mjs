@@ -99,7 +99,7 @@ function capcutName(title,code) {
 async function capcutDownload(directory,name) {
   if (!statSync(path.join(directory,'capcut.zip'),{throwIfNoEntry:false})?.isFile()) throw fail('파일을 찾을 수 없습니다.',404);
   const clips=path.join(directory,'clips');
-  const candidates=['timeline.mp4','captions.srt','short-ko.srt','short-en.srt','README.txt','cover-a.png','cover-b.png',
+  const candidates=['timeline.mp4','captions.srt','short-ko.srt','short-en.srt','README.txt',
     ...types.audio.map(extension=>'voice'+extension)];
   if (statSync(clips,{throwIfNoEntry:false})?.isDirectory()) {
     candidates.push(...readdirSync(clips).filter(file=>/^\d{2}\.[a-z0-9]+$/u.test(file)).sort().map(file=>path.join('clips',file)));
@@ -109,7 +109,7 @@ async function capcutDownload(directory,name) {
     return stat?.isFile()?[[file,stat.ino,stat.size,stat.mtimeMs]]:[];
   });
   if (!members.some(([file])=>file==='timeline.mp4')) throw fail('편집용 영상을 찾을 수 없습니다.',404);
-  // Cache by the source files, including captions and covers added after the original export.
+  // Cache by the source files, including captions added after the original export.
   const stamp=createHash('sha256').update(JSON.stringify([name,members])).digest('hex').slice(0,24);
   const cached=path.join(directory,'.capcut-'+stamp+'.zip');
   if (existsSync(cached)) return cached;
