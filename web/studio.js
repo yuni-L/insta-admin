@@ -118,6 +118,7 @@ function drawNavigation() {
     '<button type="button" class="btn" data-act="new-project">새 프로젝트</button>';
 }
 function cardStatus(record) {
+  if (record.published) return '업로드 완료';
   if (record.pending-record.cleanup>0) return '생성 중';
   if (record.cleanup) return '원격 정리 중';
   if (!record.sceneCount) return '기획';
@@ -129,7 +130,7 @@ function drawProjectList() {
   $('#stage').innerHTML='<header class="project-head"><h1>'+workspaces[workspace]+' 프로젝트</h1>'+
     '<button class="text-button" data-act="trash-list">휴지통</button></header>'+
     (items.length ? '<div class="project-cards">'+items.map(record=>
-      '<button class="project-card" data-project="'+esc(record.id)+'"><strong>'+esc(record.title)+'</strong><span>'+cardStatus(record)+'</span></button>').join('')+'</div>' :
+      '<button class="project-card'+(record.published?' published':'')+'" data-project="'+esc(record.id)+'"><strong>'+esc(record.title)+'</strong><span>'+cardStatus(record)+'</span></button>').join('')+'</div>' :
       '<section class="sheet empty"><h2>아직 프로젝트가 없어요</h2><p>대화에서 기획을 시작하거나 새 프로젝트를 만들어 주세요.</p>'+
       '<button class="btn primary" data-act="new-project">새 프로젝트</button></section>');
 }
@@ -412,7 +413,8 @@ function draw() {
   $('#stage').innerHTML='<header id="episode" class="project-head" data-id="'+esc(pid)+'"><div class="project-head-actions">'+
     '<button class="text-button back" data-act="projects">← 프로젝트 목록</button>'+
     '<button class="text-button danger" data-act="trash-project">프로젝트 삭제</button></div>'+
-    '<h1>'+esc(record.title)+'</h1></header>'+
+    '<h1>'+esc(record.title)+'</h1>'+
+    '<label class="published-check"><input type="checkbox" id="project-published"'+(record.published?' checked':'')+'> 업로드 완료</label></header>'+
     storyboard()+
     '<section id="project-status" class="project-status" aria-label="진행 상태" '+(starting?'hidden':'')+'></section>'+
     (starting ? storyStart()+'<details class="sheet" id="manual-scenes"><summary>직접 장면 쓰기 · 원본 올리기</summary><div class="detail-body">'+sceneSections+'</div></details>'
@@ -749,6 +751,22 @@ document.addEventListener('input',event=>{
 });
 document.addEventListener('change',event=>{
   const field=event.target;
+  if (field.id==='project-published') {
+    if (!view) return;
+    const {rev}=view.project;
+    const published=field.checked;
+    field.disabled=true;
+    void mutate(()=>api(route(),{published,rev}),published?'업로드 완료로 표시했어요.':'업로드 완료 표시를 해제했어요.')
+      .finally(()=>{
+        const checkbox=$('#project-published');
+        if (checkbox&&view) {
+          checkbox.disabled=false;
+          checkbox.checked=view.project.published;
+          checkbox.focus({preventScroll:true});
+        }
+      });
+    return;
+  }
   if (field.id==='project-select') {
     if (working||!leaveStory()) { field.value=pid; return; }
     void mutate(()=>openProject(field.value),'');

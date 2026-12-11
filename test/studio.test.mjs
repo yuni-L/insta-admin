@@ -264,4 +264,17 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   assert.equal(restored.project.rev,videoPost.rev+1);
   assert.deepEqual(await (await get('/api/trash')).json(),[]);
   assert.equal(await readFile(path.join(projectFolder,'media','image.png'),'utf8'),'fixture');
+  const listingEntry=async()=>(await (await get('/api/projects')).json()).find(record=>record.id===videoProject.id);
+  assert.equal(restored.project.published,false);
+  assert.equal((await listingEntry()).published,false);
+  const {rev}=restored.project;
+  assert.equal((await post(videoEndpoint,{published:true})).status,409);
+  assert.equal((await post(videoEndpoint,{published:'true',rev})).status,400);
+  assert.equal((await post(videoEndpoint,{published:true,rev})).status,200);
+  assert.equal((await listingEntry()).published,true);
+  assert.equal((await post(videoEndpoint,{published:false,rev})).status,409);
+  const publishedState=(await (await get(videoEndpoint)).json()).project;
+  assert.equal(publishedState.published,true);
+  assert.equal((await post(videoEndpoint,{published:false,rev:publishedState.rev})).status,200);
+  assert.equal((await listingEntry()).published,false);
 });

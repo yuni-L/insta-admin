@@ -182,7 +182,7 @@ const thumbnailFile='instagram-thumbnail.png';
 function jobStatus(record) {
   const jobs=jobList(record.id);
   const files=motionMedia(record,jobs);
-  const project={...record,caption:record.caption??'',youtubePost:record.youtubePost??{title:'',description:''},
+  const project={...record,published:record.published===true,caption:record.caption??'',youtubePost:record.youtubePost??{title:'',description:''},
     youtubePostEn:record.youtubePostEn??{title:'',description:''},
     scenes:scenesWithMedia(record,jobs),workspace:workspaceOf(record.workspace)};
   const exports=(record.exports || []).map(entry=>{
@@ -348,7 +348,7 @@ async function dispatch(req,res) {
     const jobs=jobList(id);
     const pending=jobs.filter(busyJob);
     const files=motionMedia(record,jobs);
-    return {id,title,rev,workspace:workspaceOf(workspace),sceneCount:scenes.length,
+    return {id,title,rev,workspace:workspaceOf(workspace),published:record.published===true,sceneCount:scenes.length,
       approved:scenes.filter(scene=>scene.status==='approved').length,
       pending:pending.length,cleanup:pending.filter(job=>job.status==='cleanup').length,
       videoReady:files.has(review)||Boolean(record.exports?.some(entry=>hasMotion(exportManifest(record,entry),files)))};
@@ -362,8 +362,12 @@ async function dispatch(req,res) {
   if (!item && req.method==='POST') {
     const body = await readJSON(req);
     const record = project(view);
-    if (('caption' in body||'youtubePost' in body||'youtubePostEn' in body)&&!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
+    if (('caption' in body||'youtubePost' in body||'youtubePostEn' in body||'published' in body)&&!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
     checkRev(record,body);
+    if ('published' in body) {
+      if (typeof body.published!=='boolean') throw fail('업로드 완료 여부를 확인해 주세요.');
+      record.published=body.published;
+    }
     if ('title' in body) record.title = short(body.title,100).trim() || record.title;
     if ('brief' in body) record.brief = short(body.brief,12000);
     if ('workspace' in body) record.workspace = validateWorkspace(body.workspace);

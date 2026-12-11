@@ -45,6 +45,8 @@ button:disabled { cursor: default; opacity: .53; }
 #stage { display: grid; gap: 16px; min-width: 0; }
 .project-head { display: grid; justify-items: start; gap: 9px; margin-block: 2px 4px; }
 .project-head-actions { display: flex; justify-content: space-between; gap: 12px; width: 100%; }
+.published-check { display: inline-flex; align-items: center; gap: 7px; align-self: flex-start; color: var(--muted); cursor: pointer; }
+.published-check input { margin: 0; accent-color: var(--accent); }
 .storyboard-list { display: grid; gap: 8px; margin: 0; padding-left: 24px; }
 .storyboard-list li::marker { color: var(--muted); }
 .storyboard-list li { padding-left: 4px; }
@@ -160,6 +162,8 @@ summary > span { color: var(--muted); font-weight: 500; font-size: .84rem; margi
 .project-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,245px),1fr)); gap: 12px; }
 .project-card { display: grid; align-content: start; justify-items: start; gap: 11px; min-height: 105px; padding: 17px; border-radius: 13px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); text-align: left; overflow-wrap: anywhere; }
 .project-card span { color: var(--muted); font-size: .87rem; }
+.project-card.published { background: #edf0f4; color: #536074; }
+.project-card.published:hover { background: #e7ecf3; }
 .story-start { display: grid; gap: 8px; border-color: #cad9f0; }
 #story-start { max-width: 760px; }
 .story-start textarea { min-height: 128px; }
