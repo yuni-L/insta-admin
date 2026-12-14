@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { addProject, archiveProject, asset, atomic, fail, folder, idPattern, jobList, list, mediaPattern, newScene, now, project, saveProject, sceneOf, trashProjects, restoreProject, uid, validateWorkspace, workspaceOf } from './store.mjs';
 import { advance,busyJob,command,connection,status } from './remote.mjs';
 import { bilingualFiles,createBilingual,validateBilingual } from './bilingual.mjs';
+import { carouselKey,isCarousel,newSlide,previewFile,removeDeletedPreviews,renderCarousel,slidePreviews,updateSlides } from './carousel.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.STUDIO_PORT || 8765);
@@ -15,6 +16,7 @@ const host = '127.0.0.1';
 const origin = 'http://' + host + ':' + port;
 const python = process.env.STUDIO_PYTHON || 'python3';
 const verify = path.join(root,'verify.py');
+const carouselRenderer = path.join(root,'render-carousel.py');
 const sshConfig = path.resolve(process.env.STUDIO_SSH_CONFIG || path.join(root,'ssh-local.json'));
 const link = connection(sshConfig);
 const renderLocks = new Set();
@@ -26,7 +28,7 @@ const formats = {
   '.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp',
   '.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm',
   '.wav':'audio/wav','.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.flac':'audio/flac',
-  '.srt':'application/x-subrip; charset=utf-8','.zip':'application/zip'
+  '.srt':'application/x-subrip; charset=utf-8','.txt':'text/plain; charset=utf-8','.zip':'application/zip'
 };
 const types = {
   image:['.jpg','.jpeg','.png','.webp'], video:['.mp4','.mov','.webm'],
@@ -91,10 +93,10 @@ function sendFile(req,res,file,download=false,name=path.basename(file)) {
     createReadStream(file).pipe(res);
   }
 }
-function capcutName(title,code) {
+function exportName(title,code,prefix='capcut') {
   const label=title.normalize('NFC').replace(/[‐‑‒–—―]/gu,'-').replace(/[^\p{L}\p{N}\p{M}_-]/gu,'')
     .replace(/^[\p{M}_-]+|[_-]+$/gu,'');
-  return 'capcut-'+([...label].slice(0,36).join('')||'프로젝트')+'-'+code;
+  return prefix+'-'+([...label].slice(0,36).join('')||'프로젝트')+'-'+code;
 }
 async function capcutDownload(directory,name) {
   if (!statSync(path.join(directory,'capcut.zip'),{throwIfNoEntry:false})?.isFile()) throw fail('파일을 찾을 수 없습니다.',404);
@@ -181,6 +183,13 @@ function queueProduction(record,options) {
 const thumbnailFile='instagram-thumbnail.png';
 function jobStatus(record) {
   const jobs=jobList(record.id);
+  if (isCarousel(record)) {
+    const project={...record,published:record.published===true,caption:record.caption??'',
+      scenes:slidePreviews({...record,scenes:scenesWithMedia(record,jobs)})};
+    const exports=record.exports??[];
+    return {project,jobs:jobs.map(({prompt,seed,...job})=>job),gpu,exports,
+      exportCurrent:exports.at(-1)?.key===carouselKey(record),rendering:renderLocks.has(record.id)};
+  }
   const files=motionMedia(record,jobs);
   const project={...record,published:record.published===true,caption:record.caption??'',youtubePost:record.youtubePost??{title:'',description:''},
     youtubePostEn:record.youtubePostEn??{title:'',description:''},
@@ -197,6 +206,25 @@ function jobStatus(record) {
 }
 function checkRev(record,body) {
   if (body.rev !== undefined && record.rev !== body.rev) throw fail('다른 창이나 터미널에서 먼저 저장했습니다. 새로고침 후 다시 적용해 주세요.',409);
+}
+function requiredRev(record,body) {
+  if (!Number.isInteger(body?.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
+  checkRev(record,body);
+}
+async function createCarouselOutput(record,sceneId) {
+  if (renderLocks.has(record.id)) throw fail('이미 캐러셀을 만들고 있어요.',409);
+  const saved=jobStatus(record).project;
+  const slides=sceneId?[sceneOf(saved,sceneId)]:saved.scenes;
+  renderLocks.add(record.id);
+  try {
+    const output=await renderCarousel({record:saved,slides,preview:Boolean(sceneId),python,renderer:carouselRenderer,command});
+    const latest=project(record.id);
+    if (output) {
+      latest.exports=[...(latest.exports??[]),{...output,at:now()}];
+      saveProject(latest);
+    }
+    return {...jobStatus(latest),rendering:false};
+  } finally {renderLocks.delete(record.id);}
 }
 function patchScene(id,sceneId,body) {
   const record = project(id);
@@ -230,6 +258,7 @@ async function upload(req,id,url) {
   const extension = path.extname(url.searchParams.get('name') || '').toLowerCase();
   if (!Object.hasOwn(types,kind) || !types[kind].includes(extension)) throw fail('지원하는 파일 형식을 골라 주세요.');
   const role = url.searchParams.get('role');
+  if (isCarousel(record)&&(kind!=='image'||role)) throw fail('캐러셀 슬라이드에는 사진만 올릴 수 있어요.');
   if (role === 'voice' && kind !== 'audio' || role === 'review' && kind !== 'video') throw fail('음성 또는 영상 형식이 맞지 않습니다.');
   const sceneId = url.searchParams.get('scene');
   if (role !== 'voice' && role !== 'review') sceneOf(record,sceneId);
@@ -253,7 +282,6 @@ async function upload(req,id,url) {
       }
     }),createWriteStream(temp,{flags:'wx',mode:0o600}));
     await command(python,[verify,temp,kind,String(total)],{timeout:120000});
-    renameSync(temp,destination);
     const latest = project(id);
     if (role === 'voice') latest.voice = name;
     else if (role === 'review') {
@@ -266,6 +294,7 @@ async function upload(req,id,url) {
       scene.selected ||= name;
       scene.status = 'pending';
     }
+    renameSync(temp,destination);
     return {...jobStatus(saveProject(latest)),uploaded:name};
   } catch (error) {
     rmSync(temp,{force:true});
@@ -320,13 +349,27 @@ async function dispatch(req,res) {
   const url = new URL(req.url,origin);
   const parts = url.pathname.split('/').slice(1).map(decodeURIComponent);
   const [route,id,view,item,filename] = parts;
-  if (req.method === 'GET' && ['','index.html','studio.css','studio.js'].includes(route) && parts.length === 1) return sendFile(req,res,path.join(root,'web',route || 'index.html'));
+  if (req.method === 'GET' && ['','index.html','studio.css','studio.js','carousel.js'].includes(route) && parts.length === 1) return sendFile(req,res,path.join(root,'web',route || 'index.html'));
   if (req.method === 'GET' && route==='media' && parts.length===3) return sendFile(req,res,asset(id,view),url.searchParams.has('download'));
+  if (req.method==='GET'&&route==='carousel-preview'&&parts.length===4&&idPattern.test(view)&&/^[a-f0-9]{24}$/.test(item)) {
+    const record=project(id);
+    const slide=isCarousel(record)&&sceneOf(jobStatus(record).project,view);
+    if (!slide||slide.previewKey!==item) throw fail('미리보기를 다시 만들어 주세요.',404);
+    return sendFile(req,res,previewFile(id,view,item));
+  }
+  if (req.method==='GET'&&route==='exports'&&parts.length===4&&/^[a-f0-9]{8}$/.test(view)&&
+      (['carousel.zip','caption.txt'].includes(item)||/^\d{2}\.jpg$/.test(item))) {
+    const record=project(id);
+    if (!isCarousel(record)||!record.exports?.some(entry=>entry.code===view&&entry.format==='carousel')) throw fail('캐러셀을 찾을 수 없어요.',404);
+    const download=url.searchParams.has('download');
+    const name=item==='carousel.zip'?exportName(record.title,view,'carousel')+'.zip':item;
+    return sendFile(req,res,path.join(folder(id),'exports',view,item),download,name);
+  }
   if (req.method === 'GET' && route==='exports' && parts.length===4 && /^[a-f0-9]{8}$/.test(view) && ['timeline.mp4','capcut.zip','captions.srt',thumbnailFile,...bilingualFiles].includes(item)) {
     const directory=path.join(folder(id),'exports',view);
     const download=url.searchParams.has('download');
     if (item==='capcut.zip'&&download) {
-      const name=capcutName(project(id).title,view);
+      const name=exportName(project(id).title,view);
       return sendFile(req,res,await capcutDownload(directory,name),true,name+'.zip');
     }
     return sendFile(req,res,path.join(directory,item),download);
@@ -349,13 +392,16 @@ async function dispatch(req,res) {
     const pending=jobs.filter(busyJob);
     const files=motionMedia(record,jobs);
     return {id,title,rev,workspace:workspaceOf(workspace),published:record.published===true,sceneCount:scenes.length,
+      ...(isCarousel(record)?{format:'carousel',photoCount:scenes.filter(scene=>scene.selected).length}:{}),
       approved:scenes.filter(scene=>scene.status==='approved').length,
       pending:pending.length,cleanup:pending.filter(job=>job.status==='cleanup').length,
       videoReady:files.has(review)||Boolean(record.exports?.some(entry=>hasMotion(exportManifest(record,entry),files)))};
   }));
   if (!view && req.method==='POST') {
-    const {title,workspace='instagram',brief=''} = await readJSON(req);
-    return send(res,jobStatus(addProject(uid(),short(title,100).trim() || '새 프로젝트',[newScene()],validateWorkspace(workspace),short(brief,12000))),201);
+    const {title,workspace='instagram',brief='',format='video'} = await readJSON(req);
+    if (!['video','carousel'].includes(format)||format==='carousel'&&workspace!=='instagram') throw fail('캐러셀은 인스타 작업실에서 만들 수 있어요.');
+    return send(res,jobStatus(addProject(uid(),short(title,100).trim() || '새 프로젝트',
+      [format==='carousel'?newSlide():newScene()],validateWorkspace(workspace),short(brief,12000),format==='carousel'?format:undefined)),201);
   }
   if (!idPattern.test(view)) throw fail('프로젝트 ID를 확인해 주세요.');
   if (!item && req.method==='GET') return send(res,jobStatus(project(view)));
@@ -371,6 +417,7 @@ async function dispatch(req,res) {
     if ('title' in body) record.title = short(body.title,100).trim() || record.title;
     if ('brief' in body) record.brief = short(body.brief,12000);
     if ('workspace' in body) record.workspace = validateWorkspace(body.workspace);
+    if (isCarousel(record)&&record.workspace!=='instagram') throw fail('캐러셀은 인스타 작업실에만 둘 수 있어요.');
     if ('caption' in body) {
       if (workspaceOf(record.workspace)!=='instagram') throw fail('인스타 프로젝트에서 게시 글을 저장할 수 있어요.');
       if (typeof body.caption!=='string' || [...body.caption].length>captionLimit) throw fail('게시 글은 2,200자까지 입력할 수 있어요.');
@@ -399,6 +446,28 @@ async function dispatch(req,res) {
     return send(res,jobStatus(restoreProject(view,body.rev)));
   }
   const record = project(view);
+  if (['carousel','carousel-preview','render-carousel'].includes(item)) {
+    if (!isCarousel(record)) throw fail('인스타 캐러셀 프로젝트를 선택해 주세요.',409);
+    requiredRev(record,body);
+    if (item==='carousel') {
+      if (uploadingProjects.has(view)) throw fail('사진 업로드가 끝난 뒤 저장해 주세요.',409);
+      const jobs=jobList(view);
+      const scenes=updateSlides(record,body.scenes,scenesWithMedia(record,jobs),new Set(jobs.filter(busyJob).map(job=>job.scene)));
+      const retained=new Set(scenes.map(slide=>slide.id));
+      const removed=record.scenes.filter(slide=>!retained.has(slide.id));
+      if (removed.length&&renderLocks.has(view)) throw fail('캐러셀 이미지 제작이 끝난 뒤 삭제해 주세요.',409);
+      record.scenes=scenes;
+      saveProject(record);
+      try {removeDeletedPreviews(view,removed);}
+      catch (error) {console.error('캐러셀 미리보기 정리:',error.message);}
+      return send(res,jobStatus(record));
+    }
+    if (item==='carousel-preview'&&!filename) throw fail('미리 볼 슬라이드를 선택해 주세요.');
+    return send(res,await createCarouselOutput(record,item==='carousel-preview'?filename:null),201);
+  }
+  if (isCarousel(record)&&['scene','storyboard','export','reorder','approve-scenes','bilingual-plan','bilingual-start'].includes(item)) {
+    throw fail('캐러셀 슬라이드 편집이나 캐러셀 내보내기를 사용해 주세요.',409);
+  }
   if (item==='trash') {
     if (!Number.isInteger(body.rev)) throw fail('현재 프로젝트 버전을 확인해 주세요.',409);
     checkRev(record,body);
@@ -500,6 +569,7 @@ async function dispatch(req,res) {
     if (!existsSync(sshConfig)) throw fail('원격 생성 전에 SSH 연결을 설정해 주세요.',409);
     const scene = sceneOf(jobStatus(record).project,body.scene);
     if (!['image','video'].includes(body.kind)) throw fail('생성 형식을 확인해 주세요.');
+    if (isCarousel(record)&&body.kind!=='image') throw fail('캐러셀에서는 사진만 생성할 수 있어요.');
     const prompt = short(body.prompt,4000).trim();
     if (!prompt) throw fail('생성 프롬프트를 적어 주세요.');
     if (jobList(view).some(job=>job.scene===scene.id && busyJob(job))) throw fail('이 장면에서 처리 중인 작업이 있습니다.',409);

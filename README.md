@@ -30,6 +30,16 @@ node cli.mjs youtube-post-en <project-id> /path/to/youtube-post-en.json
 
 인스타 프로젝트의 게시 글은 화면의 **게시 글 (캡션)** 또는 `cli.mjs caption`으로 저장할 수 있습니다. 게시 글의 줄바꿈과 이모지는 그대로 저장합니다. 파일 경로 대신 `-`를 전달하면 표준 입력을 읽습니다.
 
+인스타 작업실에서 새 프로젝트의 형식을 **인스타 캐러셀**로 고르면 사진과 문구 블록으로 슬라이드를 만들 수 있습니다. 사진은 슬라이드에 끌어 놓거나 선택해서 올립니다. **미리보기 만들기**는 선택한 슬라이드를 1080×1080으로 렌더링하고, **이미지 묶음 만들기**는 전체 JPG와 현재 게시 글을 ZIP에 담습니다.
+
+```sh
+node cli.mjs new "새 캐러셀" instagram carousel
+node cli.mjs carousel <project-id> /path/to/slides.json
+node cli.mjs render-carousel <project-id>
+```
+
+`carousel`은 `scenes` 배열이나 배열을 담은 JSON 파일 또는 표준 입력(`-`)을 받습니다. 배열 순서가 전체 슬라이드 순서입니다. 유지할 슬라이드는 `id`를 포함하고, 새 슬라이드는 `id`를 생략합니다. 입력에 빠진 슬라이드는 목록에서 삭제됩니다. 기존 슬라이드의 필드는 지정한 것만 변경됩니다.
+
 유튜브 게시 글은 한국어와 영어의 제목과 설명을 각각 저장하고 복사할 수 있습니다. 영어 문구는 YouTube Studio의 ‘제목 및 설명 번역’에 넣습니다. `cli.mjs youtube-post`와 `cli.mjs youtube-post-en`은 각각 한국어와 영어의 `title`과 `description`을 담은 JSON 파일 또는 표준 입력을 받습니다. 프로젝트를 삭제하면 로컬 휴지통에 이동하며, 해당 작업실의 프로젝트 목록에서 복원할 수 있습니다.
 
 데이터는 기본적으로 저장소의 `projects/`에 기록됩니다. `projects/`는 Git에서 제외됩니다. `STUDIO_PROJECTS`로 별도 위치를 지정할 경우 개인 데이터는 저장소 밖에 두세요. 작업실은 로컬 주소에서만 실행됩니다. 자막 글꼴을 바꾸려면 `STUDIO_FONT`에 폰트 파일 경로를 지정하세요.

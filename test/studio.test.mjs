@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
-test('starts without personal data and saves a project safely', {timeout:12000}, async context => {
+async function studioTest(context) {
   const directory = await mkdtemp(path.join(tmpdir(),'insta-admin-'));
   const probe = createServer();
   probe.listen(0,'127.0.0.1');
@@ -43,6 +43,12 @@ test('starts without personal data and saves a project safely', {timeout:12000},
     headers:{'Content-Type':'application/json','X-Studio-Request':'1',...extra},
     body:JSON.stringify(body)
   });
+  const cliOptions={cwd:new URL('../',import.meta.url),env:{...process.env,STUDIO_PORT:String(port)}};
+  return {base,directory,get,post,cliOptions};
+}
+
+test('starts without personal data and saves a project safely', {timeout:12000}, async context => {
+  const {directory,get,post,cliOptions}=await studioTest(context);
   assert.equal((await get('/')).status,200);
   assert.deepEqual(await (await get('/api/projects')).json(),[]);
 
@@ -61,9 +67,7 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   const persisted = JSON.parse(await readFile(path.join(directory,state.project.id,'project.json'),'utf8'));
   assert.equal(persisted.brief,'기획 메모');
 
-  const cli = await run(process.execPath,['cli.mjs','show',state.project.id],{
-    cwd:new URL('../',import.meta.url), env:{...process.env,STUDIO_PORT:String(port)}
-  });
+  const cli = await run(process.execPath,['cli.mjs','show',state.project.id],cliOptions);
   assert.equal(JSON.parse(cli.stdout).project.brief,'기획 메모');
 
   const legacy = path.join(directory,'legacy');
@@ -130,7 +134,6 @@ test('starts without personal data and saves a project safely', {timeout:12000},
 
   const captionFile=path.join(directory,'caption.txt');
   await writeFile(captionFile,caption);
-  const cliOptions={cwd:new URL('../',import.meta.url),env:{...process.env,STUDIO_PORT:String(port)}};
   const byFile=await run(process.execPath,['cli.mjs','caption',state.project.id,captionFile],cliOptions);
   assert.equal(JSON.parse(byFile.stdout).project.caption,caption);
   const stdin=spawn(process.execPath,['cli.mjs','caption',state.project.id,'-'],cliOptions);
@@ -283,4 +286,98 @@ test('starts without personal data and saves a project safely', {timeout:12000},
   assert.equal(publishedState.published,true);
   assert.equal((await post(videoEndpoint,{published:false,rev:publishedState.rev})).status,200);
   assert.equal((await listingEntry()).published,false);
+});
+
+test('edits carousel slides independently of video projects', {timeout:30000}, async context => {
+  const {base,directory,get,post,cliOptions}=await studioTest(context);
+  assert.equal((await post('/api/projects',{title:'잘못된 작업실',workspace:'youtube',format:'carousel'})).status,400);
+  assert.equal((await post('/api/projects',{title:'잘못된 형식',format:'unknown'})).status,400);
+  const created=await post('/api/projects',{title:'첫 캐러셀',format:'carousel'});
+  assert.equal(created.status,201);
+  let {project}=await created.json();
+  const endpoint='/api/projects/'+project.id;
+  const first=project.scenes[0].id;
+  const slide={id:first,title:'첫 장',align:'bottom',crop:{x:.3,y:.8,zoom:1.2},blur:[[.1,.2,.3,.4]],
+    blocks:[{type:'cover',text:'한 줄\n두 줄'},{type:'body',text:'직접 찍은 사진 📝'}]};
+  assert.equal(project.format,'carousel');
+  assert.equal(project.workspace,'instagram');
+  assert.equal((await post(endpoint,{workspace:'other',rev:project.rev})).status,400);
+  assert.equal((await post(endpoint+'/export',{})).status,409);
+  assert.equal((await post(endpoint+'/storyboard',{scenes:[{text:'영상'}]})).status,409);
+  assert.equal((await post(endpoint+'/carousel',{scenes:[]})).status,409);
+  assert.equal((await post(endpoint+'/carousel',{rev:project.rev-1,scenes:[]})).status,409);
+  for (const scenes of [[slide,slide],[{...slide,blur:[[0,1,1,0]]}],[{...slide,align:'left'}],
+    [{...slide,selected:'elsewhere.png'}],[{...slide,blocks:[{type:'unknown',text:'본문'}]}]]) {
+    assert.equal((await post(endpoint+'/carousel',{rev:project.rev,scenes})).status,400);
+  }
+  const input=JSON.stringify([{title:'둘째 장'},slide]);
+  const data=JSON.parse((await run(process.execPath,['cli.mjs','carousel',project.id,input],cliOptions)).stdout);
+  project=data.project;
+  assert.equal(project.scenes[1].id,first);
+  assert.deepEqual(project.scenes[1].blocks,slide.blocks);
+  assert.deepEqual(project.scenes[1].crop,slide.crop);
+  assert.deepEqual(project.scenes[1].blur,slide.blur);
+  const second=project.scenes[0].id;
+  const reorder=await post(endpoint+'/carousel',{rev:project.rev,scenes:[{id:first},{id:second}]});
+  project=(await reorder.json()).project;
+  assert.deepEqual(project.scenes.map(item=>item.id),[first,second]);
+  project=(await (await post(endpoint+'/carousel',{rev:project.rev,scenes:[{id:first}]})).json()).project;
+  assert.deepEqual(project.scenes.map(item=>item.id),[first]);
+  assert.equal((await post(endpoint+'/render-carousel',{rev:project.rev})).status,400);
+  const caption='\n나의 기록 📖\n\n#일상\n';
+  project=(await (await post(endpoint,{rev:project.rev,caption,published:true})).json()).project;
+  const [item]=await (await get('/api/projects')).json();
+  assert.equal(item.format,'carousel');
+  assert.equal(item.published,true);
+  assert.equal((await get('/carousel.js')).status,200);
+
+  await context.test('renders a preview and downloadable ZIP with the real renderer',async inner=>{
+    const python=process.env.STUDIO_PYTHON||'python3';
+    let image;
+    try {
+      const example=await run(python,['-c','import av, numpy; from PIL import Image; import sys; Image.new("RGB",(80,120),"#987048").save(sys.stdout.buffer,"PNG")'],
+        {encoding:'buffer'});
+      image=example.stdout;
+    } catch (error) {
+      if (error.stderr?.includes('ModuleNotFoundError')) {inner.skip('STUDIO_PYTHON에 Pillow, numpy, av를 설치하면 실행됩니다.');return;}
+      throw error;
+    }
+    const upload=await fetch(base+endpoint+'/upload?'+new URLSearchParams({kind:'image',name:'original.png',scene:first}),
+      {method:'POST',headers:{'X-Studio-Request':'1'},body:image});
+    assert.equal(upload.status,200,await upload.clone().text());
+    project=(await upload.json()).project;
+    assert.ok(project.scenes[0].selected);
+    const preview=await post(endpoint+'/carousel-preview/'+first,{rev:project.rev});
+    assert.equal(preview.status,201,await preview.clone().text());
+    const {project:withPreview,exports}=await preview.json();
+    assert.deepEqual(exports,[]);
+    const slug=withPreview.scenes[0].previewKey;
+    assert.match(slug,/^[0-9a-f]{24}$/);
+    const img=await get('/carousel-preview/'+project.id+'/'+first+'/'+slug);
+    assert.equal(img.headers.get('content-type'),'image/jpeg');
+    const rendered=JSON.parse((await run(process.execPath,['cli.mjs','render-carousel',project.id],cliOptions)).stdout);
+    assert.equal(rendered.exportCurrent,true);
+    const exported=rendered.exports[0];
+    assert.equal(exported.slides,1);
+    const exportPath='/exports/'+project.id+'/'+exported.code+'/';
+    assert.equal(await (await get(exportPath+'caption.txt')).text(),caption);
+    assert.equal((await get(exportPath+'01.jpg')).status,200);
+    assert.equal((await get(exportPath+'02.jpg')).status,404);
+    const zip=await get(exportPath+'carousel.zip?download');
+    assert.match(zip.headers.get('content-disposition'),/^attachment; filename\*=UTF-8''carousel-/);
+    const archive=path.join(directory,'carousel-test.zip');
+    await writeFile(archive,Buffer.from(await zip.arrayBuffer()));
+    const {stdout}=await run('/usr/bin/unzip',['-Z1',archive]);
+    assert.deepEqual(stdout.trim().split('\n').sort(),['01.jpg','caption.txt']);
+    const changed=await post(endpoint+'/carousel',{rev:rendered.project.rev,scenes:[{id:first,align:'top'}]});
+    const updated=await changed.json();
+    assert.equal(updated.exportCurrent,false);
+    assert.equal(updated.project.scenes[0].previewKey,null);
+    assert.equal((await get('/carousel-preview/'+project.id+'/'+first+'/'+slug)).status,404);
+    const previewPath=path.join(directory,project.id,'carousel-previews',first+'-'+slug+'.jpg');
+    assert.ok((await readFile(previewPath)).length);
+    const removed=await post(endpoint+'/carousel',{rev:updated.project.rev,scenes:[]});
+    assert.equal(removed.status,200);
+    await assert.rejects(readFile(previewPath),{code:'ENOENT'});
+  });
 });

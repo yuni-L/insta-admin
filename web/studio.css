@@ -203,3 +203,20 @@ dialog form, dialog details, dialog .actions { margin-top: 12px; }
   .compare-grid { gap: 8px; }
   dialog { padding: 12px; }
 }
+
+.carousel-selection { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:24px; align-items:start; }
+.carousel-thumb { height:auto; aspect-ratio:1; }
+.carousel-selection form { min-width:0; display:grid; gap:12px; }
+.carousel-preview { min-width:0; }
+.carousel-photo { display:grid; place-items:center; aspect-ratio:1; overflow:hidden; margin-bottom:12px; border:1px dashed var(--line,#d4d4d4); border-radius:8px; background:var(--paper,#f5f5f3); }
+.carousel-photo img { display:block; width:100%; height:100%; min-height:0; object-fit:contain; }
+.carousel-photo.dragging { outline:2px solid var(--accent,#242424); outline-offset:2px; }
+.carousel-fields,.carousel-blur { display:grid; grid-template-columns:repeat(auto-fit,minmax(6rem,1fr)); gap:10px; }
+.carousel-fields label,.carousel-blur label { min-width:0; }
+.carousel-block,.carousel-blur { min-width:0; margin:0 0 12px; padding:12px; border:1px solid var(--line,#d4d4d4); border-radius:8px; }
+.carousel-block label { margin-bottom:8px; }
+.carousel-block-type { max-width:180px; }
+.carousel-details summary { margin-bottom:8px; }
+.carousel-details > label { margin-bottom:8px; }
+.carousel-selection .actions { flex-wrap:wrap; }
+@media (max-width:750px) { .carousel-selection { grid-template-columns:1fr; } }

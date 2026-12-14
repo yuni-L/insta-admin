@@ -119,6 +119,7 @@ function drawNavigation() {
 }
 function cardStatus(record) {
   if (record.published) return '업로드 완료';
+  if (record.format==='carousel') return '캐러셀 · 사진 '+record.photoCount+'/'+record.sceneCount+'장';
   if (record.pending-record.cleanup>0) return '생성 중';
   if (record.cleanup) return '원격 정리 중';
   if (!record.sceneCount) return '기획';
@@ -247,6 +248,7 @@ function bilingualDelivery() {
     (result.state==='ready'||result.state==='failed'?'<div class="actions">'+productionAction()+'</div>':'');
 }
 function drawDelivery() {
+  if (view.project.format==='carousel') {drawCarouselDelivery();return;}
   if (view.production) { $('#delivery').innerHTML=bilingualDelivery(); return; }
   const latest=view.exports.at(-1);
   const review=view.project.review;
@@ -389,6 +391,7 @@ function storyStart() {
 }
 function drawStatus(production=view.production) {
   if (showProjects||!view) return;
+  if (view.project.format==='carousel') return;
   const status=$('#project-status');
   const summary=projectStatus(production);
   if (!status.contains(document.activeElement)&&status.innerHTML!==summary) status.innerHTML=summary;
@@ -396,10 +399,23 @@ function drawStatus(production=view.production) {
   $('#remote-label').textContent=remoteLabel;
   if (!$('#remote-status').contains(document.activeElement)) $('#remote-status').innerHTML=remotePanel();
 }
+function episodeHead(record) {
+  return '<header id="episode" class="project-head" data-id="'+esc(pid)+'"><div class="project-head-actions">'+
+    '<button class="text-button back" data-act="projects">← 프로젝트 목록</button>'+
+    '<button class="text-button danger" data-act="trash-project">프로젝트 삭제</button></div>'+
+    '<h1>'+esc(record.title)+'</h1>'+
+    '<label class="published-check"><input type="checkbox" id="project-published"'+(record.published?' checked':'')+'> 업로드 완료</label></header>';
+}
 function draw() {
   drawNavigation();
   if (showProjects||!view) {
     drawProjectList();
+    return;
+  }
+  if (view.project.format==='carousel') {
+    drawCarousel(view.project);
+    if (initialSection) document.getElementById(initialSection)?.scrollIntoView({block:'start'});
+    initialSection=null;
     return;
   }
   const open=[...document.querySelectorAll('#stage > details[open]')].map(detail=>detail.id);
@@ -410,11 +426,7 @@ function draw() {
   const record=view.project;
   const starting=storyFirst();
   const sceneSections='<div class="scene-column"><section class="sheet" id="scene-list"></section><section class="sheet" id="selection"></section></div>';
-  $('#stage').innerHTML='<header id="episode" class="project-head" data-id="'+esc(pid)+'"><div class="project-head-actions">'+
-    '<button class="text-button back" data-act="projects">← 프로젝트 목록</button>'+
-    '<button class="text-button danger" data-act="trash-project">프로젝트 삭제</button></div>'+
-    '<h1>'+esc(record.title)+'</h1>'+
-    '<label class="published-check"><input type="checkbox" id="project-published"'+(record.published?' checked':'')+'> 업로드 완료</label></header>'+
+  $('#stage').innerHTML=episodeHead(record)+
     storyboard()+
     '<section id="project-status" class="project-status" aria-label="진행 상태" '+(starting?'hidden':'')+'></section>'+
     (starting ? storyStart()+'<details class="sheet" id="manual-scenes"><summary>직접 장면 쓰기 · 원본 올리기</summary><div class="detail-body">'+sceneSections+'</div></details>'
@@ -446,8 +458,9 @@ function draw() {
 }
 
 const newStoryDraft=()=>Boolean($('[data-form="new-project"] textarea')?.value.trim());
-function leaveStory(hasDraft=dirty||captionDrafts.size>0) {
-  const message=captionDrafts.size?'아직 저장하지 않은 게시 글이 있어요.':'아직 저장하지 않은 이야기가 있어요.';
+function leaveStory(hasDraft=dirty||captionDrafts.size>0||Boolean(carouselDraft)) {
+  const message=carouselDraft?'아직 저장하지 않은 슬라이드가 있어요.':
+    captionDrafts.size?'아직 저장하지 않은 게시 글이 있어요.':'아직 저장하지 않은 이야기가 있어요.';
   return !hasDraft||window.confirm(message+' 저장하지 않고 이동할까요?');
 }
 async function showTrash() {
@@ -482,6 +495,7 @@ async function openProject(id) {
   sceneId='';
   selectedVersion='';
   dirty=false;
+  carouselDraft=null;
   captionDrafts.clear();
   return next;
 }
@@ -494,6 +508,7 @@ async function switchWorkspace(next) {
   sceneId='';
   selectedVersion='';
   dirty=false;
+  carouselDraft=null;
   captionDrafts.clear();
   updateLocation();
 }
@@ -505,7 +520,9 @@ async function mutate(fn,message='저장했어요.',{closeModal=false}={}) {
   working=true;
   const modal=$('#modal');
   const submit=modal.querySelector('[type="submit"]');
+  const carouselEditor=$('[data-form="carousel-slide"]');
   if (submit) submit.disabled=true;
+  if (carouselEditor) carouselEditor.inert=true;
   try {
     const result=await fn();
     if (result?.project) {
@@ -521,6 +538,7 @@ async function mutate(fn,message='저장했어요.',{closeModal=false}={}) {
     else notice(error.message,'error');
   } finally {
     if (submit) submit.disabled=false;
+    if (carouselEditor) carouselEditor.inert=false;
     working=false;
   }
 }
@@ -595,6 +613,7 @@ document.addEventListener('click',event=>{
   if (data.act==='projects') {
     if (!leaveStory()) return;
     dirty=false;
+    carouselDraft=null;
     captionDrafts.clear();
     void mutate(async()=>{
       showProjects=true;
@@ -605,6 +624,7 @@ document.addEventListener('click',event=>{
   if (data.act==='new-project') {
     showModal('새 프로젝트','<form data-form="new-project"><label>프로젝트 이름<input name="title" required maxlength="100" autofocus></label>'+
       '<label>작업실<select name="workspace">'+workspaceOptions()+'</select></label>'+
+      '<label>형식<select name="format"><option value="video">영상</option><option value="carousel">인스타 캐러셀</option></select></label>'+
       '<label>이야기 (선택)<textarea name="brief" rows="3" maxlength="12000" placeholder="떠오르는 장면이나 한 줄 메모"></textarea></label><button type="submit" class="btn primary">프로젝트 만들기</button></form>');
     return;
   }
@@ -616,6 +636,7 @@ document.addEventListener('click',event=>{
     return;
   }
   if (!view||showProjects) return;
+  if (view.project.format==='carousel'&&data.act?.startsWith('carousel-')) {carouselAction(button);return;}
   if (data.scene) {
     sceneId=data.scene;
     selectedVersion='';
@@ -692,6 +713,7 @@ document.addEventListener('submit',event=>{
       sceneId='';
       selectedVersion='';
       dirty=false;
+      carouselDraft=null;
       captionDrafts.clear();
       return result;
     },'프로젝트를 만들었어요.',{closeModal:true});
@@ -706,12 +728,18 @@ document.addEventListener('submit',event=>{
       sceneId='';
       selectedVersion='';
       dirty=false;
+      carouselDraft=null;
       captionDrafts.clear();
       showProjects=true;
       updateLocation();
     },'프로젝트를 휴지통에 옮겼어요.',{closeModal:true});
   }
   if (key==='caption') saveCaption(form);
+  if (key==='carousel-slide') {
+    rememberCarousel(form);
+    void mutate(saveCarouselDraft,'슬라이드를 저장했어요.');
+  }
+  if (key==='carousel-delete') changeCarouselOrder('delete');
   if (key==='brief') {
     void mutate(async()=>{
       const result=await api(route(),{...body,rev});
@@ -736,6 +764,8 @@ document.addEventListener('submit',event=>{
   }
 });
 document.addEventListener('input',event=>{
+  const slide=event.target.closest('[data-form="carousel-slide"]');
+  if (slide&&event.target.type!=='file') rememberCarousel(slide);
   if (event.target.closest('[data-form="brief"]')) dirty=true;
   const post=event.target.closest('[data-form="caption"]');
   if (post) {
@@ -751,6 +781,15 @@ document.addEventListener('input',event=>{
 });
 document.addEventListener('change',event=>{
   const field=event.target;
+  const newProject=field.closest('[data-form="new-project"]');
+  if (newProject&&field.name==='format'&&field.value==='carousel') newProject.elements.workspace.value='instagram';
+  if (newProject&&field.name==='workspace'&&field.value!=='instagram') newProject.elements.format.value='video';
+  if (field.id==='carousel-image-input') {
+    const file=field.files?.[0];
+    field.value='';
+    uploadCarouselPhoto(file);
+    return;
+  }
   if (field.id==='project-published') {
     if (!view) return;
     const {rev}=view.project;
@@ -808,7 +847,7 @@ $('#modal').addEventListener('close',event=>{
   if (!event.currentTarget.open) $('#modal-body').replaceChildren();
 });
 window.addEventListener('beforeunload',event=>{
-  if (dirty||captionDrafts.size||newStoryDraft()) {
+  if (dirty||captionDrafts.size||carouselDraft||newStoryDraft()) {
     event.preventDefault();
     event.returnValue='';
   }
@@ -842,7 +881,7 @@ setInterval(async()=>{
     const modalOpen=$('#modal').open;
     const playing=[...document.querySelectorAll('#stage video, #stage audio')].some(item=>!item.paused);
     const interacting=$('#stage').contains(document.activeElement)&&document.activeElement.matches('input, textarea, select');
-    if ((changed||productionChanged)&&(dirty||captionDrafts.size||modalOpen||playing||interacting)) {
+    if ((changed||productionChanged)&&(dirty||captionDrafts.size||carouselDraft||modalOpen||playing||interacting)) {
       view={...before,rendering:next.rendering,gpu:next.gpu,jobs:next.jobs};
       drawStatus(next.production);
       return;
